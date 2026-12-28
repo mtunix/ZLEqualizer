@@ -33,7 +33,7 @@ namespace zlpanel::sound {
         static constexpr double kTimeConstant = 10.0;
         /** the time the line takes to catch up after it was held */
         static constexpr double kEaseSeconds = .5;
-        /** frames whose loudest part is below this do not count */
+        /** frames that are quieter than this do not count */
         static constexpr float kSilenceDb = -80.f;
         /** the line before any sound has arrived */
         static constexpr float kNeutralLevel = .5f;
@@ -65,7 +65,7 @@ namespace zlpanel::sound {
         /**
          * learn from one frame; the line changes at the next advance()
          * @param level the level 0..1 of the sound before the EQ at every column
-         * @param loudest_db the loudest part of the frame in dB, before the tilt, to skip silence
+         * @param loudest_db how loud the frame is in dB, before the tilt, to skip silence; e.g. its peak
          * @param seconds the time this frame stands for
          */
         void add(const ColumnView level, const float loudest_db, const double seconds) {
@@ -122,6 +122,30 @@ namespace zlpanel::sound {
 
         /** the line to draw, 0..1 at every column */
         [[nodiscard]] const std::array<float, kColumns>& getLine() const { return line_; }
+
+        /** where the line is going: what was learned so far, also while it is held */
+        [[nodiscard]] const std::array<float, kColumns>& getTarget() const { return target_; }
+
+        /**
+         * move everything that was learned up or down, when the top of the range gets another level in dB
+         *
+         * the line follows as after it was held
+         * what was at the very bottom stays there, for nobody knows how low it was
+         * @param levels how much higher the same sound is from now on
+         */
+        void shift(const float levels) {
+            if (!hasSound()) {
+                return;
+            }
+            for (size_t i = 0; i < kColumns; ++i) {
+                const auto level = getLevel(i);
+                const auto portion = std::min(level * 20.f, 1.f);
+                const auto x = static_cast<double>(std::clamp(level + levels * portion, 0.f, 1.f));
+                mean_[i] = x * x * x * x * weight_;
+            }
+            updateTarget();
+            startEase();
+        }
 
         void save(Memory& memory) const {
             memory.weight = weight_;

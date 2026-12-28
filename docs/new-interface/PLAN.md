@@ -8,8 +8,8 @@ Code facts were read from upstream commit `aa92a630` (after 1.4.2, on the way to
 | Phase | What the user gets | Status |
 |---|---|---|
 | 0 | Own name and IDs, a test program, pictures of the editor from the command line | done with **placeholder** name, IDs and icon; built and tried on Linux only, not in a host yet |
-| 1 | The picture, drawn from the real parameters, with a stand-in for the sound | not started |
-| 2 | The live sound | not started |
+| 1 | The picture, drawn from the real parameters, with a stand-in for the sound | done on Linux with the snapshot tool; Figtree is missing, Inter stands in; not seen in a host yet |
+| 2 | The live sound | built and tested on noise and the mock's loop; **open: the owner's judgement on real music in a host** |
 | 3 | Dragging, the panel at the pointer, undo | not started |
 | 4 | Listening, and "only when too loud" | not started |
 | 5 | Everything the mock leaves out | needs a mock first |
@@ -74,20 +74,32 @@ The first five hold no JUCE components, so the test program can check them direc
 | `band_words.hpp` | Zone words, sentences, number text, and reading typed numbers |
 | `band_edit.hpp` | Panel values ↔ parameters, for one band, including the dynamic mapping |
 | `edit_history.*` | Undo and redo |
+| `sound_frame.hpp`, `sound_memory.hpp` | What the worker hands to the view; what the processor remembers while the editor is closed |
+| `sound_spectrum.hpp` | The FFT steps of `FFTPanel::runFFT`: samples → dB per column |
+| `sound_font.*` | The only place that knows the font |
 | `sound_model.*` | Worker thread: spectrum, usual level, band responses → one `SoundFrame` in a `TriBuffer` |
-| `sound_view.*` | Paints a `SoundFrame`; mouse, wheel and keys |
+| `sound_view.*` | Paints a `SoundFrame` and says what is where; takes no mouse events itself |
 | `band_panel.*` | The panel at the pointer |
 | `top_bar.*`, `sound_look.*` | Top bar; colours, sizes, font |
 | `new_main_panel.*` | Puts them together, with the same calls `PluginEditor` makes on `MainPanel` (`startThreads`, `stopThreads`, `repaintCallBack`) |
 
-`SoundFrame` holds, for 520 columns: before, after and now (y values), the gain shown, and each band's share;
-plus position and live gain per band.
+`SoundFrame` holds, for 520 columns: before, after and now, the gain shown, and each band's share; plus state, frequency,
+gains and the height of the handle per band. Heights are **levels** (0 at the baseline, 1 at the top of the range), not y
+values, so a new window size needs no new frame.
+
+**One reader, and no listeners.** The worker of `sound_model` asks for all parameter values in every round and compares them
+with the last ones. It does not use the engine's `Notifier` flags, so it cannot take one away from another reader. It is
+still the only reader of the analyser FIFO.
+
+Painting uses one component the size of the window. The mouse belongs to its owner, `new_main_panel`: it asks `SoundView` for
+dots and for the band under a point, and sets a `ViewState` (selected and lit band, tag, listening, the place of the panel).
 
 **The switch.** A CMake option `ZL_NEW_INTERFACE` picks which main panel `PluginEditor` builds. It is on by default from
 phase 3. With it off, the old interface still works, to compare against. Phase 6 removes the option and the old panels.
 
 **Upstream files we edit:** `PluginEditor.*`, `CMakeLists.txt`, the names, folders and logo in phase 0,
-`accessible_layer.*` (EQ Match is optional), and `controller.*` in phase 4. Nothing else before phase 6.
+`accessible_layer.*` (EQ Match is optional), one member in `PluginProcessor.hpp` (the memory of the usual level), and
+`controller.*` in phase 4. Nothing else before phase 6.
 
 ## From the mock to the parameters
 
@@ -130,12 +142,15 @@ The mock knows its loop; the plugin has to learn. This is the part most likely t
 
 - Per column, a decaying mean of the 4th power of the 0..1 level, time constant about 10 s. While less than that has
   been heard, divide by the weight so far, so the line is useful within a second.
-- **Silence does not count.** Skip frames below about −80 dB, so a pause does not pull the line down.
+- **Silence does not count.** Skip samples whose peak is below −80 dB, so a pause does not pull the line down. The peak, not the
+  loudest column: noise is spread over so many columns that each of them looks like silence.
 - **The line holds still while the mouse is down or the panel is open.** Keep learning, but apply it afterwards, eased over half a second. Nobody can aim at a moving handle.
 - Before any sound has arrived: a flat line at mid-height. Every edit works on it.
 - Keep the last line in the processor, not in the session, so reopening the editor shows it at once. Forget it when
   the sample rate changes.
-- Vertical range: 64 dB with the top set by `PFFTTopDB`. In phase 2, try choosing the top automatically from the first seconds.
+- Vertical range: 64 dB. The top is chosen from the first 3 seconds of sound, so that the loudest part of the line sits where it
+  does in the mock, with about 13 dB above it. Then it stays. It moves again only when that part is nearly at the top for 2 s
+  or below half of the height for 10 s, and never while the line is held. `PFFTTopDB` is not used.
 
 ## Phases
 
@@ -169,7 +184,9 @@ started by hand. The version still comes from upstream's Git tags. The credit pa
 - `sound_scale`, `band_share`, `band_words`, `sound_look`, the response half of `sound_model`, and painting in `sound_view`.
 - Sound: a fixed curve compiled into the snapshot tool and tests, not into the plugin; the plugin shows the flat line.
 - Stripes: clip to the taken-away area and stroke one path of diagonals with the same horizontal gradient as the tint.
-- Embed Figtree (OFL, add its licence to `licenses/`).
+- Embed Figtree (OFL, add its licence to `licenses/`). **Open**: until the font files are here, `sound_font.*` uses the plugin's Inter
+  Medium at the same sizes. It has one weight, so semi-bold is made by thickening it, and the minus sign is drawn, as the
+  embedded subset has only ASCII.
 
 **Tests**: x and y there and back; responses equal `ResponsePanel`'s for each filter type; shares add to 1 or are none; the band under
 six points of the mock's start state; every sentence in the spec.
@@ -184,6 +201,10 @@ six points of the mock's start state; every sentence in the spec.
 **Tests**: steady noise settles to its true level; silence changes nothing; held during a drag; after a sudden 20 dB
 drop less than 6 dB is left at 20 s and 0.5 dB at 60 s, from a loud start; a 6 dB boost moves the after line by 6 dB on the same scale as the sound.
 **Done when** real music looks right to the owner in a host, and the measured output agrees with the after line within 1.5 dB on steady noise.
+
+Measured with the mock's four bands on white noise: 0.6 dB at most, when the computed change is blurred as the analyser blurs what
+it measures. Without that it is 1.6 dB at the tip of the narrow −9 dB cut, where the computed line shows the true depth and
+the measurement does not; elsewhere it is below 1 dB.
 
 ### 3. Hands on
 
@@ -225,7 +246,9 @@ Everything the old interface can do must stay reachable. Mock these first, in th
 
 ### 6. Ready for people
 
-- Speed: painting under 6 ms on average at 1280×800 with 8 bands, and no more processor use than the old interface.
+- Speed: painting under 6 ms on average at 1280×800 with 8 bands, and no more processor use than the old interface. After phase 2
+  painting takes 2.6 ms and the worker 0.15 ms a frame (`--measure`, software renderer, one Linux computer); at 2560×1600 painting takes
+  6 ms. Not compared with the old interface yet.
 - Sizes from the old minimum of 600×345 upwards, at 100 to 200 % scaling. At small sizes the panel may cover the picture; it must still fit.
 - `pluginval` at strictness 10 as in `cmake_full_test.yml`; hosts on Linux, macOS and Windows; old ZL-format presets still load.
 - Remove `ZL_NEW_INTERFACE` and unused old panels. Do this last: it makes merging from upstream harder.
@@ -260,7 +283,9 @@ Builds/tests/UntitledEQ_Tests                # all, or name categories; --list s
 ```
 
 **Pictures.** The editor only runs while visible, so without a display use a virtual one. All options are at the top of
-`tools/snapshot/main.cpp`; the scenarios are `none`, `start`, `seven` and `original`.
+`tools/snapshot/main.cpp`; the scenarios are `none`, `start`, `seven`, `eight` and
+`original`. `--pause 1` takes the picture after the sound has stopped, `--show` as if the pointer was somewhere, and `--measure`
+prints the time for painting and for the worker instead.
 
 ```bash
 xvfb-run -a Builds/tools/snapshot/UntitledEQ_Snapshot --scenario start --seconds 4 --size 1280x800 start.png

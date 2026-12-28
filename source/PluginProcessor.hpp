@@ -13,12 +13,15 @@
 
 #include "zlp/zlp.hpp"
 #include "state/state.hpp"
+#include "panel/sound_view/sound_memory.hpp"
 
 class PluginProcessor final : public juce::AudioProcessor {
 public:
     zlstate::DummyProcessor dummy_processor_;
     juce::AudioProcessorValueTreeState parameters_;
     juce::AudioProcessorValueTreeState parameters_NA_;
+    // what the new interface learned about the sound, for the next time the editor opens; not saved
+    zlpanel::sound::SoundMemory sound_memory_;
 
     PluginProcessor();
 

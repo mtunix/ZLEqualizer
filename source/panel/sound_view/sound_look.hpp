@@ -52,6 +52,10 @@ namespace zlpanel::sound::look {
     inline const juce::Colour kSoundNow{0xff3d4a56};
     inline const juce::Colour kBeforeLine{0xffa9b6c1};
     inline const juce::Colour kAfterLine{0xffffffff};
+    /** the little pictures in the legend that belong to no band */
+    inline const juce::Colour kLegendStripe{0xffc3ccd4};
+    inline const juce::Colour kLegendStripeGap{0x29c3ccd4};
+    inline const juce::Colour kLegendAdded{0xff98a4af};
     /** the glow around the spot one listens to, before its alpha */
     inline const juce::Colour kListen{0xfff3f6f8};
 
@@ -125,8 +129,34 @@ namespace zlpanel::sound::look {
     inline constexpr float kLabelNearX = 92.f;
     inline constexpr float kLabelNearY = 38.f;
     inline constexpr float kLabelStep = 40.f;
+    /** labels stay this far away from the left and the right edge */
+    inline constexpr float kLabelMarginLeft = 12.f;
+    inline constexpr float kLabelMarginRight = 40.f;
+    /** between a label and an open panel */
+    inline constexpr float kLabelPanelGap = 8.f;
     /** the middle of the frequency numbers */
     inline constexpr float kFreqTextY = 781.f;
+
+    // legend, help and tag
+
+    inline constexpr float kLegendX = 20.f;
+    /** the middle of the little pictures and of the text of the legend */
+    inline constexpr float kLegendY = 79.f;
+    inline constexpr float kLegendTextY = 78.f;
+    inline constexpr float kLegendSwatchWidth = 18.f;
+    inline constexpr float kLegendSwatchHeight = 12.f;
+    inline constexpr float kLegendTextGap = 7.f;
+    inline constexpr float kLegendGap = 18.f;
+    /** the middle of the help line */
+    inline constexpr float kHelpY = 82.f;
+    inline constexpr float kTagHeight = 24.f;
+    inline constexpr float kTagPadding = 10.f;
+    inline constexpr float kTagCorner = 8.f;
+    /** the left and the top of the tag as seen from the pointer */
+    inline constexpr float kTagOffsetX = 16.f;
+    inline constexpr float kTagOffsetY = -36.f;
+    /** text never gets smaller than at this many pixels per design pixel */
+    inline constexpr float kTextMinUnit = .62f;
 
     // buttons, bar and panel
 

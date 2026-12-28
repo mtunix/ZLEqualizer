@@ -12,18 +12,20 @@
 #include "../../PluginProcessor.hpp"
 #include "../../state/ui_state.hpp"
 
+#include "sound_model.hpp"
+#include "sound_view.hpp"
+
 namespace zlpanel::sound {
     /**
      * the whole new interface, used by PluginEditor in place of zlpanel::MainPanel
      *
-     * The two must never exist at the same time: the analyzer FIFO and the Notifiers have one reader.
-     * For now it is an empty frame. Nothing reads the FIFO yet, which is safe: when it is full the sender skips.
+     * The two must never exist at the same time: the analyzer FIFO has one reader.
      */
     class NewMainPanel final : public juce::Component {
     public:
         explicit NewMainPanel(PluginProcessor& p, zlgui::UIState& base);
 
-        void paint(juce::Graphics& g) override;
+        ~NewMainPanel() override;
 
         void resized() override;
 
@@ -40,8 +42,21 @@ namespace zlpanel::sound {
         void repaintCallBack(double time_stamp);
 
     private:
-        PluginProcessor& p_ref_;
+        /** an empty strip with the name, until there is a top bar with buttons */
+        class NameStrip final : public juce::Component {
+        public:
+            NameStrip();
+
+            void paint(juce::Graphics& g) override;
+
+        private:
+            juce::SharedResourcePointer<SoundFont> font_;
+        };
+
         zlgui::UIState& base_;
+        SoundModel model_;
+        SoundView view_;
+        NameStrip name_strip_;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(NewMainPanel)
     };
