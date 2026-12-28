@@ -326,8 +326,9 @@ namespace zlp {
             prepareLRMS();
             to_update_correction_indices_ = true;
         }
-        if (c_active_fir_ != nullptr) {
-            prepareCorrection();
+        if (c_active_fir_ != nullptr && to_update_correction_indices_) {
+            correction_indices_.rebuild(not_off_indices_, c_filter_status_, c_dynamic_on_);
+            to_combine_corrections_ = true;
         }
         prepareDynamicParameters();
         if (to_update_output_.check()) {
@@ -370,6 +371,7 @@ namespace zlp {
                     c_active_fir_->fir.reset();
                     to_update_correction_indices_ = true;
                     std::fill(res_update_flags_.begin(), res_update_flags_.end(), true);
+                    res_done_for_frame_.fill(false);
                 }
             }
         }
@@ -589,40 +591,63 @@ namespace zlp {
         }
     }
 
-    void Controller::prepareCorrection() {
-        if (to_update_correction_indices_) {
-            correction_indices_.rebuild(not_off_indices_, c_filter_status_, c_dynamic_on_);
-        }
+    void Controller::updateBandCorrection(const size_t idx) {
         auto* const calculator = c_active_fir_->calculator.get();
-        auto& fir_processor = c_active_fir_->fir;
         auto& designers = *c_res_designers_;
+        const auto& para = filter_paras_[idx];
+        if (zldsp::filter::isScaledPass(para.filter_type)) {
+            designers.scaled_tdf.update(para.filter_type, para.order, para.freq,
+                                        sample_rate_, para.q, c_scales_[idx]);
+            designers.ideal.setScale(c_scales_[idx]);
+            designers.ideal.forceUpdate(para);
+            calculator->updateScaledPass(idx, designers.scaled_tdf.getCoefficients(),
+                                         designers.ideal.getScaledCoefficients());
+        } else {
+            designers.tdf.forceUpdate(para);
+            designers.ideal.forceUpdate(para);
+            calculator->update(idx, designers.tdf, designers.ideal);
+        }
+    }
 
-        bool needs_update = to_update_correction_indices_;
-        for (const size_t idx : correction_indices_.all) {
-            if (res_update_flags_[idx]) {
-                const auto& para = filter_paras_[idx];
-                if (zldsp::filter::isScaledPass(para.filter_type)) {
-                    designers.scaled_tdf.update(para.filter_type, para.order, para.freq,
-                                                sample_rate_, para.q, c_scales_[idx]);
-                    designers.ideal.setScale(c_scales_[idx]);
-                    designers.ideal.forceUpdate(para);
-                    calculator->updateScaledPass(idx, designers.scaled_tdf.getCoefficients(),
-                                                 designers.ideal.getScaledCoefficients());
-                } else {
-                    designers.tdf.forceUpdate(para);
-                    designers.ideal.forceUpdate(para);
-                    calculator->update(idx, designers.tdf, designers.ideal);
-                }
-                needs_update = true;
+    void Controller::prepareCorrection(const size_t num_samples) {
+        // only the next frame reads the corrections, so spread the updates over the blocks before it
+        auto& fir_processor = c_active_fir_->fir;
+        const auto samples_until_frame = fir_processor.getSamplesUntilFrame();
+        const bool is_frame_due = num_samples >= samples_until_frame;
+        // a moving band is updated once per frame, unless every block has its own frame
+        const bool update_once = num_samples < fir_processor.getHopSize();
+        const auto to_update = [&](const size_t idx) {
+            return res_update_flags_[idx] && !(update_once && res_done_for_frame_[idx]);
+        };
+
+        const auto& indices = correction_indices_.all;
+        auto count = static_cast<size_t>(std::count_if(indices.begin(), indices.end(), to_update));
+        if (!is_frame_due) {
+            count = (count * num_samples + samples_until_frame - 1) / samples_until_frame;
+        }
+        for (const size_t idx : indices) {
+            if (count == 0) {
+                break;
+            }
+            if (to_update(idx)) {
+                updateBandCorrection(idx);
                 res_update_flags_[idx] = false;
+                res_done_for_frame_[idx] = true;
+                to_combine_corrections_ = true;
+                count -= 1;
             }
         }
 
-        if (needs_update) {
-            fir_processor.updateCorrection(calculator->getCorrectionsReal(),
-                                           calculator->getCorrectionsImag(),
-                                           calculator->getBandStride(),
-                                           correction_indices_.by_channel);
+        if (is_frame_due) {
+            if (to_combine_corrections_) {
+                const auto* const calculator = c_active_fir_->calculator.get();
+                fir_processor.updateCorrection(calculator->getCorrectionsReal(),
+                                               calculator->getCorrectionsImag(),
+                                               calculator->getBandStride(),
+                                               correction_indices_.by_channel);
+                to_combine_corrections_ = false;
+            }
+            res_done_for_frame_.fill(false);
         }
     }
 
@@ -760,6 +785,9 @@ namespace zlp {
             zldsp::vector::replace_non_finite(side_pointers[chan], num_samples);
         }
         prepareBuffer();
+        if (c_active_fir_ != nullptr) {
+            prepareCorrection(num_samples);
+        }
         if (c_delay_on_) {
             delay_.process(main_pointers, num_samples);
         }

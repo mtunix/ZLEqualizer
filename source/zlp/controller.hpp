@@ -456,6 +456,9 @@ namespace zlp {
         std::array<zldsp::filter::TDF<double, kFilterSize / 2>, kBandNum> side_filters_{};
         // bands whose FIR correction needs updating
         std::array<bool, kBandNum> res_update_flags_{};
+        // bands whose FIR correction is already updated for the next frame
+        std::array<bool, kBandNum> res_done_for_frame_{};
+        bool to_combine_corrections_{false};
         // correction indices for stereo/l/r/m/s
         struct CorrectionIndices {
             std::vector<size_t> all{};
@@ -696,7 +699,9 @@ namespace zlp {
 
         void prepareFilters(bool structure_changed, bool update_lrms);
 
-        void prepareCorrection();
+        void prepareCorrection(size_t num_samples);
+
+        void updateBandCorrection(size_t idx);
 
         void prepareOutput();
 

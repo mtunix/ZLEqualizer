@@ -177,6 +177,16 @@ namespace zlp {
 
         [[nodiscard]] size_t getNumBin() const { return num_bin_; }
 
+        /**
+         * @return the number of samples between two frames
+         */
+        [[nodiscard]] size_t getHopSize() const { return hop_size_; }
+
+        /**
+         * @return the number of samples to process until the next frame uses the corrections
+         */
+        [[nodiscard]] size_t getSamplesUntilFrame() const { return hop_size_ - count_; }
+
     private:
         static constexpr hn::ScalableTag<float> d{};
         static constexpr size_t lanes = hn::MaxLanes(d);
