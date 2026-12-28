@@ -1,0 +1,1783 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>EQ interface mock</title>
+    <!--
+  The approved mock of the new interface. Open this file in a browser; no build, no server.
+  What it means is written in ../SPEC.md, how to build it in ../PLAN.md. If they disagree with this
+  file about how something looks or behaves, this file wins; SPEC.md lists the known shortcuts.
+
+  In the console, C is the running mock: C.state holds the bands, and for example
+  C.setState({ orig: true }) shows the original. No network is needed; the font falls back to the system one.
+-->
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600&display=swap" />
+    <style>
+      body {
+        margin: 0;
+        background: #12171c;
+      }
+      a {
+        color: #f3f6f8;
+      }
+      a:hover {
+        color: #f3f6f8;
+      }
+      button,
+      input {
+        font: inherit;
+        color: inherit;
+      }
+      button {
+        cursor: pointer;
+      }
+      .b {
+        height: 32px;
+        padding: 0 15px;
+        background: #2a343d;
+        border: 0;
+        border-radius: 8px;
+        white-space: nowrap;
+      }
+      .b:hover {
+        background: #36424d;
+      }
+      .b:disabled {
+        opacity: 0.4;
+        cursor: default;
+      }
+      .b[aria-pressed='true'] {
+        background: #f3f6f8;
+        color: #12171c;
+      }
+      .p {
+        position: absolute;
+        width: 32px;
+        height: 32px;
+        margin: -16px 0 0 -16px;
+        padding: 0;
+        border: 0;
+        border-radius: 16px;
+        background: transparent;
+        pointer-events: none;
+      }
+      :focus-visible {
+        outline: 2px solid #ffffff;
+        outline-offset: 3px;
+      }
+      input[type='range'] {
+        accent-color: #f3f6f8;
+      }
+      .t {
+        display: block;
+        box-sizing: border-box;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        font-variant-numeric: tabular-nums;
+        width: 76px;
+        text-align: right;
+        font-weight: 600;
+      }
+      .t:focus {
+        outline: none;
+        box-shadow: 0 2px 0 currentColor;
+      }
+      .k {
+        position: relative;
+        border-radius: 6px;
+      }
+      .k input[type='range'] {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        opacity: 0;
+        cursor: ew-resize;
+        touch-action: none;
+      }
+      .k:focus-within {
+        outline: 2px solid #ffffff;
+      }
+      select {
+        font: inherit;
+        color: inherit;
+        height: 32px;
+        border: 0;
+        padding: 0 8px;
+        cursor: pointer;
+        background: #2a343d;
+        border-radius: 8px;
+      }
+      @keyframes in {
+        from {
+          opacity: 0;
+          transform: scale(0.94);
+        }
+      }
+      .f {
+        animation: in 0.14s ease-out;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .f {
+          animation: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <template id="tpl">
+      <div
+        style="
+          position: relative;
+          width: 1280px;
+          height: 800px;
+          box-sizing: border-box;
+          overflow: hidden;
+          user-select: none;
+          background: #12171c;
+          color: #f3f6f8;
+          font-family: Figtree, system-ui, sans-serif;
+          font-size: 14px;
+        "
+      >
+        <canvas
+          ref="{{ cvRef }}"
+          role="img"
+          aria-label="The EQ line over the live sound, low on the left and high on the right"
+          width="2560"
+          height="1600"
+          onPointerDown="{{ down }}"
+          onPointerMove="{{ move }}"
+          onPointerUp="{{ up }}"
+          onPointerCancel="{{ up }}"
+          onPointerLeave="{{ leave }}"
+          onDoubleClick="{{ dbl }}"
+          style="position: absolute; left: 0; top: 0; width: 1280px; height: 800px; cursor: {{ cursor }}; touch-action: none"
+        ></canvas>
+        <sc-for list="{{ points }}" as="n"
+          ><button
+            class="p"
+            aria-label="{{ n.label }}"
+            aria-pressed="{{ n.selected }}"
+            onClick="{{ n.pick }}"
+            onKeyDown="{{ n.key }}"
+            style="left: {{ n.x }}px; top: {{ n.y }}px"
+          ></button
+        ></sc-for>
+        <div style="position: absolute; left: 0; top: 0px; width: 1280px; height: 56px; box-sizing: border-box; background: #1b2229"></div>
+        <div
+          style="
+            position: absolute;
+            z-index: 2;
+            left: 20px;
+            right: 20px;
+            top: 12px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            pointer-events: none;
+          "
+        >
+          <div style="width: 300px; display: flex; align-items: center; gap: 16px; pointer-events: auto">
+            <button class="b" aria-pressed="true" onClick="{{ play }}" disabled="{{ loading }}" style="width: 84px; font-weight: 600">
+              {{ playText }}</button
+            ><span style="font-weight: 600">[YOUR EQ NAME]</span>
+          </div>
+          <div style="pointer-events: auto; display: flex; gap: 6px">
+            <button class="b" onClick="{{ addBand }}" disabled="{{ loading }}">Add band</button>
+          </div>
+          <div style="width: 300px; display: flex; justify-content: flex-end; gap: 6px; pointer-events: auto">
+            <button class="b" aria-pressed="{{ orig }}" onClick="{{ toggleOrig }}">Original</button
+            ><button class="b" onClick="{{ undo }}" disabled="{{ noUndo }}">Undo</button
+            ><button class="b" onClick="{{ redo }}" disabled="{{ noRedo }}">Redo</button>
+          </div>
+        </div>
+        <sc-for list="{{ ticks }}" as="q"
+          ><span
+            style="position: absolute; top: 773px; left: {{ q.x }}px; width: 40px; margin-left: -20px; text-align: center; font-size: 12px; line-height: 16px; color: #93a1ad; pointer-events: none"
+            >{{ q.t }}</span
+          ></sc-for
+        >
+        <div
+          style="
+            position: absolute;
+            left: 20px;
+            top: 70px;
+            display: flex;
+            gap: 18px;
+            font-size: 13px;
+            line-height: 18px;
+            color: #d3dbe2;
+            pointer-events: none;
+          "
+        >
+          <span style="display: flex; align-items: center; gap: 7px"
+            ><span style="width: 18px; height: 12px; border-radius: 2px; height: 0; border-top: 2px dashed #a9b6c1; border-radius: 0"></span
+            >Before</span
+          ><span style="display: flex; align-items: center; gap: 7px"
+            ><span style="width: 18px; height: 12px; border-radius: 2px; height: 3px; background: #ffffff"></span>After</span
+          ><span style="display: flex; align-items: center; gap: 7px"
+            ><span
+              style="
+                width: 18px;
+                height: 12px;
+                border-radius: 2px;
+                background: repeating-linear-gradient(135deg, #c3ccd4 0 2px, rgba(195, 204, 212, 0.16) 2px 6px);
+              "
+            ></span
+            >Taken away</span
+          ><span style="display: flex; align-items: center; gap: 7px"
+            ><span style="width: 18px; height: 12px; border-radius: 2px; background: #98a4af"></span>Added</span
+          >
+        </div>
+        <sc-if value="{{ intro }}"
+          ><div
+            style="
+              position: absolute;
+              left: 340px;
+              right: 340px;
+              top: 70px;
+              text-align: center;
+              font-size: 15px;
+              line-height: 24px;
+              color: #d3dbe2;
+              pointer-events: none;
+            "
+          >
+            Push or pull the sound. Click a colour to adjust it. Hold still to listen.
+          </div></sc-if
+        ><sc-if value="{{ tag }}"
+          ><div
+            style="position: absolute; left: {{ tagX }}px; top: {{ tagY }}px; padding: 3px 10px; border-radius: 8px; background: {{ tagBg }}; color: {{ tagInk }}; font-size: 13px; line-height: 18px; font-weight: 500; white-space: nowrap; pointer-events: none"
+          >
+            {{ tagText }}
+          </div></sc-if
+        ><sc-if value="{{ open }}"
+          ><div
+            class="f"
+            role="group"
+            aria-label="{{ title }}"
+            onKeyDown="{{ esc }}"
+            style="position: absolute; z-index: 3; left: {{ px }}px; top: {{ py }}px; width: 316px; height: {{ ph }}px; box-sizing: border-box; padding: 12px; border-radius: 14px; background: #1b2229; box-shadow: 0 0 0 1px #36424d, 0 14px 36px rgba(0,0,0,.45); display: flex; flex-direction: {{ stack }}; gap: 8px; transform-origin: {{ origin }}"
+          >
+            <div style="display: flex; flex-direction: {{ side }}; gap: 6px">
+              <button class="b" onClick="{{ del }}" style="flex: 1; padding: 0">Delete</button
+              ><button
+                class="b"
+                aria-pressed="{{ hearing }}"
+                onPointerDown="{{ hear }}"
+                onPointerUp="{{ unhear }}"
+                onPointerCancel="{{ unhear }}"
+                onKeyDown="{{ hearKey }}"
+                onKeyUp="{{ unhear }}"
+                onBlur="{{ unhear }}"
+                style="flex: 1.3; padding: 0; touch-action: none"
+              >
+                Hold to hear</button
+              ><button class="b" aria-pressed="{{ on }}" onClick="{{ toggleOn }}" style="flex: 0.7; padding: 0">{{ onText }}</button>
+            </div>
+            <div style="font-size: 14px; line-height: 22px; font-weight: 600; white-space: nowrap; color: {{ more.tone }}">{{ more.say }}</div>
+            <div style="display: flex; flex-direction: column; gap: 4px">
+              <sc-for list="{{ more.a }}" as="k"
+                ><div style="display: flex; align-items: center; height: 28px; opacity: {{ k.o }}">
+                  <span style="width: 80px; color: #b4c0ca">{{ k.name }}</span>
+                  <div class="k" style="flex: 1; height: 28px">
+                    <span style="position: absolute; left: 0; right: 0; top: 11px; height: 6px; border-radius: 3px; background: #36424d"></span
+                    ><span
+                      style="position: absolute; left: {{ k.left }}%; width: {{ k.wid }}%; top: 11px; height: 6px; border-radius: 3px; background: {{ k.color }}"
+                    ></span
+                    ><span
+                      style="position: absolute; left: {{ k.at }}%; top: 6px; width: 16px; height: 16px; margin-left: -8px; border-radius: 8px; background: #ffffff"
+                    ></span
+                    ><input
+                      type="range"
+                      min="0"
+                      max="1"
+                      step="0.005"
+                      aria-label="{{ k.name }}"
+                      aria-valuetext="{{ k.text }}"
+                      value="{{ k.pos }}"
+                      disabled="{{ k.off }}"
+                      onChange="{{ k.change }}"
+                      onMouseDown="{{ k.mouse }}"
+                      onPointerDown="{{ k.down }}"
+                      onPointerMove="{{ k.move }}"
+                      onPointerUp="{{ k.up }}"
+                      onPointerCancel="{{ k.up }}"
+                    />
+                  </div>
+                  <input
+                    class="t"
+                    type="text"
+                    inputmode="decimal"
+                    aria-label="{{ k.typeName }}"
+                    value="{{ k.value }}"
+                    disabled="{{ k.off }}"
+                    onFocus="{{ k.focus }}"
+                    onChange="{{ k.type }}"
+                    onBlur="{{ k.done }}"
+                    onKeyDown="{{ k.enter }}"
+                  /></div
+              ></sc-for>
+            </div>
+            <div style="display: flex; gap: 6px">
+              <select aria-label="Shape" value="{{ shape }}" onChange="{{ setShape }}" style="width: 112px">
+                <option value="bell">Bell</option>
+                <option value="lo">Low shelf</option>
+                <option value="hi">High shelf</option>
+                <option value="lc">Low cut</option>
+                <option value="hc">High cut</option></select
+              ><button class="b" aria-pressed="{{ dyn }}" onClick="{{ toggleDyn }}" disabled="{{ cut }}" style="flex: 1; padding: 0">
+                Only when too loud
+              </button>
+            </div>
+            <sc-if value="{{ dyn }}"
+              ><div style="display: flex; flex-direction: column; gap: 4px">
+                <sc-for list="{{ more.d }}" as="k"
+                  ><div style="display: flex; align-items: center; height: 28px; opacity: {{ k.o }}">
+                    <span style="width: 80px; color: #b4c0ca">{{ k.name }}</span>
+                    <div class="k" style="flex: 1; height: 28px">
+                      <span style="position: absolute; left: 0; right: 0; top: 11px; height: 6px; border-radius: 3px; background: #36424d"></span
+                      ><span
+                        style="position: absolute; left: {{ k.left }}%; width: {{ k.wid }}%; top: 11px; height: 6px; border-radius: 3px; background: {{ k.color }}"
+                      ></span
+                      ><span
+                        style="position: absolute; left: {{ k.at }}%; top: 6px; width: 16px; height: 16px; margin-left: -8px; border-radius: 8px; background: #ffffff"
+                      ></span
+                      ><input
+                        type="range"
+                        min="0"
+                        max="1"
+                        step="0.005"
+                        aria-label="{{ k.name }}"
+                        aria-valuetext="{{ k.text }}"
+                        value="{{ k.pos }}"
+                        disabled="{{ k.off }}"
+                        onChange="{{ k.change }}"
+                        onMouseDown="{{ k.mouse }}"
+                        onPointerDown="{{ k.down }}"
+                        onPointerMove="{{ k.move }}"
+                        onPointerUp="{{ k.up }}"
+                        onPointerCancel="{{ k.up }}"
+                      />
+                    </div>
+                    <input
+                      class="t"
+                      type="text"
+                      inputmode="decimal"
+                      aria-label="{{ k.typeName }}"
+                      value="{{ k.value }}"
+                      disabled="{{ k.off }}"
+                      onFocus="{{ k.focus }}"
+                      onChange="{{ k.type }}"
+                      onBlur="{{ k.done }}"
+                      onKeyDown="{{ k.enter }}"
+                    /></div
+                ></sc-for></div
+            ></sc-if></div
+        ></sc-if>
+      </div>
+    </template>
+    <div id="root"></div>
+    <script>
+      /* ---------- A very small renderer, so this file needs no framework ----------
+   The template below uses {{ name }} holes, <sc-if value> and <sc-for list as>.
+   Component.renderVals() supplies the values; setState() redraws. */
+      const EVENTS = {
+        onclick: 'click',
+        onpointerdown: 'pointerdown',
+        onpointermove: 'pointermove',
+        onpointerup: 'pointerup',
+        onpointercancel: 'pointercancel',
+        onpointerleave: 'pointerleave',
+        onmousedown: 'mousedown',
+        ondoubleclick: 'dblclick',
+        onkeydown: 'keydown',
+        onkeyup: 'keyup',
+        onfocus: 'focus',
+        onblur: 'blur',
+        onchange: 'change',
+      };
+      const look = (scope, path) => {
+        path = path.trim();
+        return path === 'true' ? true : path === 'false' ? false : path.split('.').reduce((v, k) => (v == null ? undefined : v[k]), scope);
+      };
+      const fill = (text, scope) => {
+        const whole = text.match(/^{{([^}]*)}}$/);
+        return whole
+          ? look(scope, whole[1])
+          : text.replace(/{{([^}]*)}}/g, (_, p) => {
+              const v = look(scope, p);
+              if (v === undefined) console.error('Nothing to fill', p);
+              return v;
+            });
+      };
+      /* Template node -> flat list of { key, node, scope }, with sc-if and sc-for resolved. */
+      function expand(parent, scope, prefix, out) {
+        parent.childNodes.forEach((n, i) => {
+          const key = prefix + i;
+          if (n.nodeType === 3) {
+            if (n.data.trim()) out.push({ key, node: n, scope });
+            return;
+          }
+          if (n.nodeType !== 1) return;
+          if (n.localName === 'sc-if') {
+            if (fill(n.getAttribute('value'), scope)) expand(n, scope, key + '/', out);
+            return;
+          }
+          if (n.localName === 'sc-for') {
+            fill(n.getAttribute('list'), scope).forEach((x, q) => expand(n, { ...scope, [n.getAttribute('as')]: x }, key + '/' + q + '/', out));
+            return;
+          }
+          out.push({ key, node: n, scope });
+        });
+        return out;
+      }
+      function patch(host, parent, scope) {
+        const old = host._kids || new Map(),
+          now = new Map();
+        let after = null;
+        expand(parent, scope, '', []).forEach(({ key, node, scope }) => {
+          let el = old.get(key);
+          if (!el) {
+            el = node.nodeType === 3 ? document.createTextNode('') : document.createElementNS(node.namespaceURI, node.localName);
+            el._on = {};
+            el._was = {};
+          }
+          old.delete(key);
+          now.set(key, el);
+          if (node.nodeType === 3) {
+            const v = String(fill(node.data, scope));
+            if (el.data !== v) el.data = v;
+          }
+          const want = after ? after.nextSibling : host.firstChild;
+          if (el !== want) host.insertBefore(el, want);
+          after = el;
+          if (node.nodeType !== 1) return;
+          let value;
+          for (const a of node.attributes) {
+            const v = fill(a.value, scope);
+            if (a.name === 'ref') {
+              if (!el._ref) {
+                el._ref = true;
+                v(el);
+              }
+            } else if (EVENTS[a.name]) {
+              const type = a.name === 'onchange' && el.localName === 'input' ? 'input' : EVENTS[a.name];
+              if (!el._on[type]) el.addEventListener(type, (e) => el._on[type](e));
+              el._on[type] = v;
+            } else if (a.name === 'value') value = v;
+            else if (el._was[a.name] !== v) {
+              el._was[a.name] = v;
+              if (v === false && !a.name.startsWith('aria-')) el.removeAttribute(a.name);
+              else el.setAttribute(a.name, v === true && !a.name.startsWith('aria-') ? '' : v);
+            }
+          }
+          patch(el, node, scope);
+          if (value !== undefined) {
+            if (el.localName === 'option') el.setAttribute('value', value);
+            else if (el.value !== String(value)) el.value = value;
+          }
+        });
+        old.forEach((el) => el.remove());
+        host._kids = now;
+      }
+      class Mock {
+        start(host) {
+          this.host = host;
+          this.redraw();
+          this.componentDidMount();
+        }
+        redraw() {
+          patch(this.host, document.getElementById('tpl').content, this.renderVals());
+        }
+        setState(change, then) {
+          (this.queue = this.queue || []).push([change, then]);
+          if (this.queue.length > 1) return;
+          queueMicrotask(() => {
+            const q = this.queue;
+            this.queue = [];
+            q.forEach(([c]) => {
+              const o = typeof c === 'function' ? c(this.state) : c;
+              if (o) this.state = Object.assign({}, this.state, o);
+            });
+            this.redraw();
+            this.componentDidUpdate();
+            q.forEach(([, f]) => f && f());
+          });
+        }
+      }
+
+      /* ---------- The mock ---------- */
+      const W = 1280,
+        H = 800,
+        FXN = 8,
+        START = 86,
+        YC = 330,
+        PX = 11,
+        BASE = 762,
+        TOPY = 56,
+        PW = 316,
+        PH0 = 226,
+        PH1 = 326,
+        SENS = 136,
+        AX = (e) => e.clientX,
+        TAG = (w, f) => w + ', ' + hz(f),
+        UP = '#5fb6ff',
+        DOWN = '#ff8f5e',
+        CTL = '#b4c0ca',
+        ZON = '#ffffff',
+        ZOFF = '#d3dbe2',
+        TAGS = ['#f3f6f8', '#12171c', '#2a343d', '#f3f6f8'],
+        BAND = ['#f2c14e', '#ff8a5c', '#5fb6ff', '#c792ff', '#5fd6a2', '#ff86b8', '#4fd3dc', '#b5d95a'],
+        RGB = BAND.map((h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16))),
+        SMOOTH = 7,
+        NOTE = (f) => {
+          const n = Math.round(12 * Math.log2(f / 440)) + 69;
+          return ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'][((n % 12) + 12) % 12] + (Math.floor(n / 12) - 1);
+        };
+      const NF = 520,
+        NT = 320,
+        SR = 44100,
+        DUR = 4,
+        N = SR * DUR;
+      const LO = Math.log(28),
+        HI = Math.log(19000);
+      const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+      const xOf = (f) => ((Math.log(f) - LO) / (HI - LO)) * W;
+      const fOf = (x) => Math.exp(LO + (x / W) * (HI - LO));
+      const FS = Array.from({ length: NF }, (_, i) => fOf(((i + 0.5) * W) / NF));
+      const hz = (f) => (f >= 1000 ? (f / 1000).toFixed(1) + ' kHz' : f.toFixed(0) + ' Hz');
+      const still = () => window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      /* The demo loop: drums, bass and a voice-like synth, with a hum, a snare ring and sharp S sounds. */
+      function makeLoop() {
+        const out = new Float32Array(N);
+        let seed = 7;
+        const rnd = () => {
+          seed = (seed * 16807) % 2147483647;
+          return seed / 1073741823.5 - 1;
+        };
+        const put = (t, d, fn) => {
+          const s = Math.round(t * SR),
+            n = Math.round(d * SR);
+          for (let i = 0; i < n; i++) out[(s + i) % N] += fn(i / SR, i);
+        };
+        [0, 1, 2, 2.75, 3].forEach((t) => {
+          let ph = 0;
+          put(t, 0.45, (x) => {
+            ph += (6.2832 * (50 + 90 * Math.exp(-x * 32))) / SR;
+            return 0.5 * Math.exp(-x * 9) * Math.sin(ph);
+          });
+        });
+        [0.5, 1.5, 2.5, 3.5].forEach((t) => {
+          let lp = 0;
+          put(t, 0.3, (x) => {
+            const n = rnd();
+            lp += 0.55 * (n - lp);
+            return lp * 0.2 * Math.exp(-x * 24) + 0.16 * Math.exp(-x * 20) * Math.sin(6.2832 * 190 * x);
+          });
+          put(t, 0.6, (x) => 0.085 * Math.min(1, x * 200) * Math.exp(-x * 7.5) * Math.sin(6.2832 * 830 * x));
+        });
+        for (let k = 0; k < 16; k++) {
+          let a = 0,
+            b = 0;
+          put(k * 0.25, 0.12, (x) => {
+            const n = rnd(),
+              h = n - 2 * a + b;
+            b = a;
+            a = n;
+            return h * (k % 2 ? 0.022 : 0.012) * Math.exp(-x * 55);
+          });
+        }
+        [
+          [0, 55],
+          [1, 55],
+          [2, 65.4],
+          [3, 49],
+        ].forEach((q) =>
+          put(q[0], 0.92, (x) => {
+            let v = 0;
+            for (let h = 1; h < 6; h++) v += Math.sin(6.2832 * q[1] * h * x) / (h * h);
+            return v * 0.13 * Math.min(1, x * 60, (0.92 - x) * 30);
+          }),
+        );
+        [
+          [0.12, 0.34, 220],
+          [0.62, 0.3, 262],
+          [1.2, 0.26, 247],
+          [1.62, 0.36, 294],
+          [2.14, 0.3, 262],
+          [2.62, 0.5, 220],
+          [3.4, 0.45, 196],
+        ].forEach((q) => {
+          const am = [];
+          for (let h = 1; h < 26; h++) {
+            const f = q[2] * h,
+              g = (c, w, a) => a * Math.exp(-Math.pow((f - c) / w, 2));
+            am.push(0.012 / h + g(620, 260, 0.028) + g(1250, 300, 0.013) + g(2800, 500, 0.008));
+          }
+          let ph = 0;
+          put(q[0], q[1], (x) => {
+            ph += (6.2832 * q[2] * (1 + 0.012 * Math.sin(34 * x))) / SR;
+            let v = 0;
+            for (let h = 0; h < am.length; h++) v += am[h] * Math.sin(ph * (h + 1));
+            return v * Math.min(1, x * 30, (q[1] - x) * 18);
+          });
+        });
+        [
+          [1.04, 0.15],
+          [2.0, 0.13],
+          [3.2, 0.18],
+        ].forEach((q) => {
+          const w = (6.2832 * 6900) / SR,
+            r = 0.9;
+          let y1 = 0,
+            y2 = 0;
+          put(q[0], q[1], (x) => {
+            const y = rnd() * 0.035 + 2 * r * Math.cos(w) * y1 - r * r * y2;
+            y2 = y1;
+            y1 = y;
+            return y * Math.min(1, x * 40, (q[1] - x) * 30);
+          });
+        });
+        put(0, DUR, (x) => 0.011 * Math.sin(6.2832 * 400 * x) + rnd() * 0.0004);
+        return out;
+      }
+      function fft(re, im) {
+        const n = re.length;
+        for (let i = 1, j = 0; i < n; i++) {
+          let b = n >> 1;
+          for (; j & b; b >>= 1) j ^= b;
+          j ^= b;
+          if (i < j) {
+            let t = re[i];
+            re[i] = re[j];
+            re[j] = t;
+            t = im[i];
+            im[i] = im[j];
+            im[j] = t;
+          }
+        }
+        for (let len = 2; len <= n; len <<= 1) {
+          const h = len >> 1,
+            a = -6.283185307 / len;
+          for (let k = 0; k < h; k++) {
+            const c = Math.cos(a * k),
+              s = Math.sin(a * k);
+            for (let i = k; i < n; i += len) {
+              const j = i + h,
+                x = re[j] * c - im[j] * s,
+                y = re[j] * s + im[j] * c;
+              re[j] = re[i] - x;
+              im[j] = im[i] - y;
+              re[i] += x;
+              im[i] += y;
+            }
+          }
+        }
+      }
+      function analyze(buf) {
+        const lev = new Float32Array(NT * NF);
+        const pass = (size, weight) => {
+          const re = new Float64Array(size),
+            im = new Float64Array(size),
+            win = new Float64Array(size),
+            db = new Float64Array(size / 2);
+          let sw = 0;
+          for (let i = 0; i < size; i++) sw += win[i] = 0.5 - 0.5 * Math.cos((6.283185307 * i) / size);
+          for (let t = 0; t < NT; t++) {
+            const c = Math.round(((t + 0.5) / NT) * N) - size / 2;
+            for (let i = 0; i < size; i++) {
+              re[i] = buf[(c + i + N) % N] * win[i];
+              im[i] = 0;
+            }
+            fft(re, im);
+            for (let i = 0; i < size / 2; i++) db[i] = 20 * Math.log10((2 * Math.hypot(re[i], im[i])) / sw + 1e-6);
+            for (let j = 0; j < NF; j++) {
+              const g = weight(FS[j]);
+              if (!g) continue;
+              const a = (fOf((j * W) / NF) * size) / SR,
+                b = (fOf(((j + 1) * W) / NF) * size) / SR;
+              let v;
+              if (b - a < 1) {
+                const p = (a + b) / 2,
+                  k = Math.floor(p);
+                v = db[k] + (db[k + 1] - db[k]) * (p - k);
+              } else {
+                v = -120;
+                for (let k = Math.floor(a); k <= b && k < size / 2; k++) v = Math.max(v, db[k]);
+              }
+              lev[t * NF + j] += g * v;
+            }
+          }
+        };
+        const hi = (f) => clamp(Math.log2(f / 1100), 0, 1);
+        pass(4096, (f) => 1 - hi(f));
+        pass(1024, hi);
+        return lev;
+      }
+      const KIND = { bell: 'peaking', lo: 'lowshelf', hi: 'highshelf', lc: 'highpass', hc: 'lowpass' };
+      const isCut = (b) => b.shape === 'lc' || b.shape === 'hc';
+      const quad = (a, b, c, w) => Math.hypot(c - a * w * w, b * w);
+      const qOf = (b) => {
+        if (b.shape !== 'bell') return 0.7071;
+        const p = Math.pow(2, b.w);
+        return Math.sqrt(p) / (p - 1);
+      };
+      /* Response in dB of one band at gain g. */
+      function mag(b, f, g) {
+        if (!g) return 0;
+        const w = f / b.f,
+          q = qOf(b),
+          A = Math.pow(10, g / 40),
+          r = Math.sqrt(A) / q,
+          s = b.shape;
+        const m =
+          s === 'lc'
+            ? (w * w) / quad(1, 1 / q, 1, w)
+            : s === 'hc'
+              ? 1 / quad(1, 1 / q, 1, w)
+              : s === 'lo'
+                ? (A * quad(1, r, A, w)) / quad(A, r, 1, w)
+                : s === 'hi'
+                  ? (A * quad(A, r, 1, w)) / quad(1, r, A, w)
+                  : quad(1, A / q, 1, w) / quad(1, 1 / (A * q), 1, w);
+        return Math.max(-60, 20 * Math.log10(Math.max(m, 1e-5)));
+      }
+      const lin = (a, b) => ({ to: (v) => (v - a) / (b - a), from: (p) => a + p * (b - a) });
+      const log = (a, b) => ({ to: (v) => Math.log(v / a) / Math.log(b / a), from: (p) => a * Math.pow(b / a, p) });
+      const ms = (v) => (v < 10 ? v.toFixed(1) : v.toFixed(0)) + ' ms',
+        signed = (v) => (v > 0.04 ? '+' : v < -0.04 ? '−' : '') + Math.abs(v).toFixed(1) + ' dB';
+      const DEF = {
+        g: ['Gain', lin(-24, 24), signed, 0.5],
+        f: ['Frequency', log(28, 19000), hz],
+        w: ['Width', log(0.1, 4), (v) => v.toFixed(2) + ' oct'],
+        thr: ['Threshold', lin(-80, 0), (v) => '−' + Math.abs(v).toFixed(0) + ' dB'],
+        att: ['Attack', log(0.5, 200), ms],
+        rel: ['Release', log(10, 1500), ms],
+      };
+      const ZONES = [
+        ['Rumble', 48],
+        ['Boom', 130],
+        ['Mud', 380],
+        ['Boxy', 800],
+        ['Nasal', 1900],
+        ['Harsh', 5000],
+        ['Sharp S', 9000],
+        ['Air', 1e9],
+      ];
+      const X = (j) => ((j + 0.5) * W) / NF;
+      const area = (c, y) => {
+        c.beginPath();
+        c.moveTo(0, BASE);
+        for (let j = 0; j < NF; j++) c.lineTo(X(j), y[j]);
+        c.lineTo(W, BASE);
+        c.closePath();
+        c.fill();
+      };
+      const trace = (c, y) => {
+        c.beginPath();
+        for (let j = 0; j < NF; j++) c.lineTo(X(j), y[j]);
+        c.stroke();
+      };
+      const glow = (c, x, rgb, a) => {
+        const g = c.createLinearGradient(x - 70, 0, x + 70, 0);
+        g.addColorStop(0, 'rgba(' + rgb + ',0)');
+        g.addColorStop(0.5, 'rgba(' + rgb + ',' + a + ')');
+        g.addColorStop(1, 'rgba(' + rgb + ',0)');
+        return g;
+      };
+      const dot = (c, x, y, r) => {
+        c.beginPath();
+        c.arc(x, y, r, 0, 7);
+      };
+      const up = (b) => !isCut(b) && b.g > 0;
+      const word = (f) => ZONES.find((z) => f < z[1])[0];
+      const amount = (g) => Math.abs(g).toFixed(1) + ' dB ' + (g < 0 ? 'quieter' : 'louder');
+      /* The change in plain words. */
+      const say = (b) =>
+        b.shape === 'lc'
+          ? 'Removes everything below ' + hz(b.f)
+          : b.shape === 'hc'
+            ? 'Removes everything above ' + hz(b.f)
+            : Math.abs(b.g) < 0.05
+              ? 'No change yet'
+              : (b.shape === 'lo' ? 'Below ' + hz(b.f) + ': ' : b.shape === 'hi' ? 'Above ' + hz(b.f) + ': ' : word(b.f) + ': ') + amount(b.g);
+      /* Fills between two outlines, only where the second is above (sign 1) or below (sign -1) the first. */
+      const region = (c, a, b, sign) => {
+        c.beginPath();
+        for (let j = 0; j < NF; j++) c.lineTo(X(j), a[j]);
+        for (let j = NF - 1; j >= 0; j--) c.lineTo(X(j), sign > 0 ? Math.min(a[j], b[j]) : Math.max(a[j], b[j]));
+        c.closePath();
+      };
+      const between = (c, a, b, sign) => {
+        region(c, a, b, sign);
+        c.fill();
+      };
+      /* How much each band has to do with the change at column j. Only bands that push the same way count. */
+      const share = (items, j, d) => {
+        const w = items.map((b) => {
+            if (!b.on) return 0;
+            const v = mag(b, FS[j], isCut(b) ? -1 : b.g);
+            return v * d > 0 ? v * v : 0;
+          }),
+          t = w.reduce((p, q) => p + q, 0);
+        return t ? w.map((v) => v / t) : null;
+      };
+      /* Every change in the colours of its bands: striped where sound is taken away, solid where it is added. */
+      const change = (c, me, s, before, after, lit) => {
+        const STOPS = 160,
+          paint = (d, alpha) => {
+            const g = c.createLinearGradient(0, 0, W, 0);
+            for (let k = 0; k <= STOPS; k++) {
+              const w = share(s.items, clamp(Math.round((k / STOPS) * NF), 0, NF - 1), d);
+              if (!w) continue;
+              const m = [0, 1, 2].map((n) => Math.round(w.reduce((p, q, i) => p + q * RGB[s.items[i].c][n], 0))),
+                l = w.reduce((p, q, i) => p + (i === lit ? q : 0), 0);
+              g.addColorStop(k / STOPS, 'rgba(' + m + ',' + Math.min(1, alpha * (1 + 0.45 * l)).toFixed(3) + ')');
+            }
+            return g;
+          };
+        c.fillStyle = paint(-1, 0.2);
+        between(c, before, after, -1);
+        c.save();
+        region(c, before, after, -1);
+        c.clip();
+        c.strokeStyle = paint(-1, 0.68);
+        c.lineWidth = 1.7;
+        c.beginPath();
+        for (let x = -BASE; x < W; x += 8) {
+          c.moveTo(x, BASE);
+          c.lineTo(x + BASE, 0);
+        }
+        c.stroke();
+        c.restore();
+        c.fillStyle = paint(1, 0.6);
+        between(c, before, after, 1);
+      };
+      /* The usual level of the loop at every frequency, 0..1. */
+      const usual = (me) => {
+        if (me.avg) return me.avg;
+        const a = new Float32Array(NF);
+        for (let j = 0; j < NF; j++) {
+          let v = 0;
+          for (let t = 0; t < NT; t++) v += Math.pow(me.loud(t, j), 4);
+          a[j] = Math.pow(v / NT, 0.25);
+        }
+        return (me.avg = a.map((_, j) => {
+          let v = 0,
+            w = 0;
+          for (let k = -SMOOTH; k <= SMOOTH; k++) {
+            const q = SMOOTH + 1 - Math.abs(k);
+            v += q * a[clamp(j + k, 0, NF - 1)];
+            w += q;
+          }
+          return v / w;
+        }));
+      };
+      const handle = (c, me, s, b, i, sel) => {
+        const x = xOf(b.f),
+          y = me.nodeY(b),
+          col = BAND[b.c];
+        c.globalAlpha = s.orig ? 0.35 : !b.on ? 0.5 : b.dyn && s.playing && live(me, b) === 'waiting' ? 0.6 : 1;
+        dot(c, x, y, sel ? 12 : 8);
+        c.lineWidth = 4;
+        c.strokeStyle = '#12171c';
+        c.stroke();
+        c.fillStyle = col;
+        c.fill();
+        if (sel) {
+          c.lineWidth = 3;
+          c.strokeStyle = '#ffffff';
+          c.stroke();
+        }
+        c.globalAlpha = 1;
+      };
+      const live = (me, b) => {
+        const g = b.g * me.follow(b)[clamp(Math.floor(me.pos), 0, NT - 1)];
+        return Math.abs(g) < 0.5 ? 'waiting' : 'now ' + signed(g);
+      };
+      /* A short label at every band: how much, and where or what it does. */
+      const labels = (c, me, s, second) => {
+        const put = [],
+          bx = s.mode ? null : me.box();
+        c.textAlign = 'center';
+        c.textBaseline = 'middle';
+        s.items
+          .map((b, i) => [b, i])
+          .sort((p, q) => p[0].f - q[0].f)
+          .forEach(([b, i]) => {
+            if (!b.on || s.orig || (s.mode === 'drag' && i === s.sel)) return;
+            const dir = up(b) ? -1 : 1,
+              one = isCut(b) ? (b.shape === 'lc' ? 'Below ' : 'Above ') + hz(b.f) : signed(b.g).replace('.0', ''),
+              two = isCut(b) ? 'removed' : b.dyn && s.playing ? live(me, b) : second(b, i);
+            c.font = '600 15px Figtree, sans-serif';
+            const w = Math.max(c.measureText(one).width, 70);
+            let x = clamp(xOf(b.f), w / 2 + 12, W - w / 2 - 40),
+              y = me.nodeY(b) + dir * 34;
+            if (bx && y + 20 > bx.y && y - 20 < bx.y + bx.h && x + w / 2 + 6 > bx.x && x - w / 2 - 6 < bx.x + PW)
+              x = i === s.sel ? (s.open.left ? bx.x + PW + w / 2 + 8 : bx.x - w / 2 - 8) : x;
+            put.forEach((p) => {
+              if (Math.abs(p[0] - x) < 92 && Math.abs(p[1] - y) < 38) y = p[1] + dir * 40;
+            });
+            put.push([x, y]);
+            const y1 = y - 9,
+              y2 = y + 9;
+            c.lineWidth = 5;
+            c.lineJoin = 'round';
+            c.strokeStyle = 'rgba(18,23,28,.85)';
+            c.strokeText(one, x, y1);
+            c.fillStyle = BAND[b.c];
+            c.fillText(one, x, y1);
+            c.font = '500 13px Figtree, sans-serif';
+            c.strokeText(two, x, y2);
+            c.fillStyle = '#d3dbe2';
+            c.fillText(two, x, y2);
+          });
+      };
+
+      class Component extends Mock {
+        constructor() {
+          super();
+          this.state = Object.assign({ ready: false, playing: false, orig: false, past: [], future: [], items: [], sel: -1, msg: '' }, this.begin());
+          this.cvRef = (el) => {
+            this.cv = el;
+          };
+          this.drag = null;
+          this.pos = START;
+          this.solo = 0;
+          this.last = 0;
+          this.G = new Float32Array(NF);
+          this.loop = (now) => {
+            const dt = clamp((now - this.last) / 1000, 0.001, 0.05);
+            this.last = now;
+            this.raf = 0;
+            if (this.state.playing && this.ctx) this.pos = (((((this.ctx.currentTime - this.t0) % DUR) + DUR) % DUR) / DUR) * NT;
+            const t = Math.floor(this.pos) % NT;
+            if (this.lev && this.cv) {
+              this.draw(t, dt);
+              if (this.state.playing) this.sound(t);
+            }
+            if (this.state.playing || this.moving()) this.wake();
+          };
+        }
+        wake() {
+          if (!this.raf) {
+            if (!this.last || performance.now() - this.last > 100) this.last = performance.now();
+            this.raf = requestAnimationFrame(this.loop);
+          }
+        }
+        componentDidUpdate() {
+          this.wake();
+        }
+        /* Loudness 0..1 of the original sound at column j, moment t. */
+        loud(t, j, g) {
+          return clamp((this.lev[t * NF + j] + 3.2 * Math.log2(FS[j] / 1000) + (g || 0) + 84) / 64, 0, 1);
+        }
+        curve(list, out) {
+          out.fill(0);
+          list.forEach((b) => {
+            if (Math.abs(b.g) > 0.01) for (let j = 0; j < NF; j++) out[j] += mag(b, FS[j], b.g);
+          });
+          return out;
+        }
+        sound(t) {
+          const T = this.ctx.currentTime,
+            list = this.bands(t),
+            s = this.state;
+          this.fx.forEach((n, i) => {
+            const b = list[i],
+              k = b ? KIND[b.shape] : 'peaking';
+            if (n.type !== k) n.type = k;
+            if (b) {
+              n.frequency.setTargetAtTime(b.f, T, 0.015);
+              n.Q.setTargetAtTime(isCut(b) ? -3.01 : qOf(b), T, 0.015);
+            }
+            n.gain.setTargetAtTime(b ? b.g : 0, T, 0.008);
+          });
+          this.dry.gain.setTargetAtTime(s.orig ? 1 : 0, T, 0.01);
+          this.wet.gain.setTargetAtTime(s.orig ? 0 : 1, T, 0.01);
+          this.main.gain.setTargetAtTime(this.solo ? 0 : 1, T, 0.02);
+          this.alone.gain.setTargetAtTime(this.solo ? 2.2 : 0, T, 0.02);
+          if (this.solo) this.bp.frequency.setTargetAtTime(this.solo, T, 0.02);
+        }
+        async play() {
+          if (this.state.playing || this.starting) return;
+          this.starting = true;
+          try {
+            if (!this.ctx) {
+              const c = (this.ctx = new (window.AudioContext || window.webkitAudioContext)()),
+                gain = (v) => {
+                  const g = c.createGain();
+                  g.gain.value = v;
+                  return g;
+                };
+              const out = gain(0.8);
+              out.connect(c.destination);
+              this.dry = gain(0);
+              this.wet = gain(1);
+              this.main = gain(1);
+              this.alone = gain(0);
+              this.bp = c.createBiquadFilter();
+              this.bp.type = 'bandpass';
+              this.bp.Q.value = 2.2;
+              const sum = gain(1);
+              this.dry.connect(sum);
+              this.wet.connect(sum);
+              sum.connect(this.main);
+              sum.connect(this.bp);
+              this.bp.connect(this.alone);
+              this.main.connect(out);
+              this.alone.connect(out);
+              this.fx = Array.from({ length: FXN }, () => {
+                const f = c.createBiquadFilter();
+                f.type = 'peaking';
+                f.gain.value = 0;
+                return f;
+              });
+              this.fx.forEach((f, i) => f.connect(this.fx[i + 1] || this.wet));
+              this.ab = c.createBuffer(1, N, SR);
+              this.ab.copyToChannel(this.buf, 0);
+            }
+            await Promise.race([this.ctx.resume(), new Promise((_, no) => setTimeout(no, 1500))]);
+            const n = (this.src = this.ctx.createBufferSource());
+            n.buffer = this.ab;
+            n.loop = true;
+            n.connect(this.dry);
+            n.connect(this.fx[0]);
+            const from = (this.pos / NT) * DUR;
+            this.t0 = this.ctx.currentTime + 0.03 - from;
+            n.start(this.t0 + from, from);
+            this.setState({ playing: true, msg: '' });
+            if (this.auto && !this.solo) this.quiet();
+          } catch (e) {
+            this.setState({ msg: 'This browser blocked the sound.' });
+          }
+          this.starting = false;
+        }
+        stop() {
+          if (this.src) this.src.stop();
+          this.src = null;
+          this.setState({ playing: false });
+        }
+        snap(s) {
+          return { past: s.past.concat([s.items]).slice(-60), future: [] };
+        }
+        save() {
+          this.setState((s) => this.snap(s));
+        }
+        patch(i, o) {
+          this.setState((s) => ({ items: s.items.map((b, j) => (j === i ? Object.assign({}, b, o) : b)) }));
+        }
+        edit(o) {
+          this.save();
+          this.patch(this.state.sel, o);
+        }
+        remove() {
+          this.setState((t) =>
+            t.sel < 0
+              ? null
+              : Object.assign(this.snap(t), { items: t.items.filter((_, i) => i !== t.sel), sel: t.items.length > 1 ? Math.max(0, t.sel - 1) : -1 }),
+          );
+        }
+        jump(a, z) {
+          this.setState((s) => {
+            if (!s[a].length) return null;
+            const items = s[a][s[a].length - 1];
+            return { [a]: s[a].slice(0, -1), [z]: s[z].concat([s.items]), items, sel: clamp(s.sel, items.length ? 0 : -1, items.length - 1) };
+          });
+        }
+        at(e) {
+          const r = this.cv.getBoundingClientRect();
+          return [((e.clientX - r.left) / r.width) * W, ((e.clientY - r.top) / r.height) * H];
+        }
+        pen() {
+          const c = this.cv.getContext('2d');
+          c.setTransform(this.cv.width / W, 0, 0, this.cv.width / W, 0, 0);
+          return c;
+        }
+        /* Arrow keys: left and right move a point, up and down change its gain. */
+        keys(i) {
+          return (e) => {
+            const d = { ArrowUp: [0, 0.5], ArrowDown: [0, -0.5], ArrowLeft: [-1, 0], ArrowRight: [1, 0] }[e.key],
+              b = this.state.items[i];
+            if (e.key === 'Delete' || e.key === 'Backspace') {
+              this.setState({ sel: i });
+              this.remove();
+              return;
+            }
+            if (!d || !b) return;
+            e.preventDefault();
+            this.setState({ sel: i });
+            this.save();
+            this.patch(i, { g: clamp(b.g + d[1], -24, 24), f: clamp(b.f * Math.pow(2, d[0] / 24), 30, 18000) });
+          };
+        }
+        renderVals() {
+          const s = this.state;
+          return Object.assign(
+            {
+              cvRef: this.cvRef,
+              loading: !s.ready,
+              playText: s.playing ? 'Stop' : 'Play',
+              play: () => (s.playing ? this.stop() : this.play()),
+              orig: s.orig,
+              toggleOrig: () => this.setState({ orig: !s.orig }),
+              undo: () => this.jump('past', 'future'),
+              redo: () => this.jump('future', 'past'),
+              noUndo: !s.past.length,
+              noRedo: !s.future.length,
+              has: s.sel >= 0,
+              none: s.sel < 0,
+              remove: () => this.remove(),
+              msg: s.msg,
+            },
+            this.vals(),
+          );
+        }
+
+        begin() {
+          const b = (f, g, w, o) => Object.assign({ f, g, w, shape: 'bell', on: true, dyn: false, thr: -40, att: 4, rel: 90 }, o);
+          return {
+            items: [b(38, 0, 1, { shape: 'lc' }), b(400, -9, 0.35), b(2600, 4, 1.6), b(6800, -8, 0.7, { dyn: true, thr: -41 })].map((q, i) =>
+              Object.assign(q, { c: i }),
+            ),
+            sel: 1,
+            open: null,
+            hover: null,
+            mode: '',
+            intro: true,
+          };
+        }
+        loaded() {
+          this.spec = new Float32Array(NF);
+          this.shown = new Float32Array(NF);
+          this.env = new Map();
+          const n = this.state.items[1];
+          this.openAt([xOf(n.f), this.nodeY(n)], 1);
+          this.wheel = (e) => {
+            const s = this.state,
+              b = s.items[s.sel];
+            if (!b || !s.open || b.shape !== 'bell' || e.ctrlKey || e.metaKey) return;
+            e.preventDefault();
+            this.patch(s.sel, { w: clamp(b.w * Math.exp(e.deltaY * 0.0015), 0.1, 4) });
+          };
+          if (this.cv) this.cv.addEventListener('wheel', this.wheel, { passive: false });
+        }
+        zone(f) {
+          return ZONES.find((z) => f < z[1]);
+        }
+        /* How far a dynamic band moves at each moment of the loop, 0..1. */
+        follow(b) {
+          const key = [b.f, b.w, b.shape, b.thr, b.att, b.rel].join(),
+            hit = this.env.get(key);
+          if (hit) return hit;
+          const L = this.levels(b),
+            out = new Float32Array(NT),
+            hop = (DUR * 1000) / NT,
+            a = 1 - Math.exp(-hop / b.att),
+            r = 1 - Math.exp(-hop / b.rel);
+          let g = 0;
+          for (let i = 0; i < NT * 2; i++) {
+            const o = clamp((L[i % NT] - b.thr) / 6, 0, 1);
+            g += (o - g) * (o > g ? a : r);
+            out[i % NT] = g;
+          }
+          if (this.env.size > 60) this.env.clear();
+          this.env.set(key, out);
+          return out;
+        }
+        levels(b) {
+          const x = (xOf(b.f) / W) * NF,
+            h = (((b.w / 2) * Math.LN2) / (HI - LO)) * NF,
+            j0 = b.shape === 'lo' ? 0 : Math.max(0, Math.floor(b.shape === 'hi' ? x : x - h)),
+            j1 = b.shape === 'hi' ? NF - 1 : Math.min(NF - 1, Math.ceil(b.shape === 'lo' ? x : x + h));
+          return Array.from({ length: NT }, (_, t) => {
+            let m = -120;
+            for (let j = j0; j <= j1; j++) m = Math.max(m, this.lev[t * NF + j]);
+            return m;
+          });
+        }
+        bands(t) {
+          return this.state.items
+            .map((b) => ({ f: b.f, w: b.w, shape: b.shape, g: !b.on ? 0 : isCut(b) ? -1 : b.g * (b.dyn ? this.follow(b)[t] : 1) }))
+            .map((b) => (b.g || !isCut(b) ? b : Object.assign(b, { shape: 'bell' })));
+        }
+        moving() {
+          return !!this.busy;
+        }
+        dotAt(p) {
+          let k = -1,
+            m = 22;
+          this.state.items.forEach((n, i) => {
+            const d = Math.hypot(xOf(n.f) - p[0], this.nodeY(n) - p[1]);
+            if (d < m) {
+              m = d;
+              k = i;
+            }
+          });
+          return k;
+        }
+        /* The band under the pointer: its dot, or anywhere in the colour it adds or takes away. */
+        near(p) {
+          const k = this.dotAt(p);
+          if (k >= 0 || !this.lev) return k;
+          const j = clamp(Math.floor((p[0] / W) * NF), 0, NF - 1),
+            g = this.shown[j],
+            y0 = BASE - usual(this)[j] * 64 * PX,
+            y1 = y0 - g * PX;
+          if (Math.abs(g) * PX < 8 || p[1] < Math.min(y0, y1) - 4 || p[1] > Math.max(y0, y1) + 4) return -1;
+          const w = share(this.state.items, j, g);
+          return w ? w.indexOf(Math.max(...w)) : -1;
+        }
+        draw(t, dt) {
+          const c = this.pen(),
+            s = this.state,
+            k = still() ? 1 : 1 - Math.exp(-dt * 22),
+            step = W / NF,
+            X = (j) => (j + 0.5) * step;
+          this.busy = false;
+          const live = this.curve(s.orig ? [] : this.bands(t), this.G),
+            full = this.curve(
+              s.orig ? [] : s.items.map((b) => ({ f: b.f, w: b.w, shape: b.shape, g: !b.on ? 0 : isCut(b) ? -1 : b.g })),
+              new Float32Array(NF),
+            );
+          for (let j = 0; j < NF; j++) {
+            const d = this.loud(t, j) - this.spec[j];
+            this.spec[j] += d * (d > 0 ? k : k * 0.4);
+            const e = (s.playing ? live[j] : full[j]) - this.shown[j];
+            this.shown[j] += e * k;
+            if (Math.abs(e) > 0.05 || Math.abs(d) > 0.01) this.busy = true;
+          }
+          const sm = (j) =>
+              (this.spec[Math.max(0, j - 2)] +
+                this.spec[Math.max(0, j - 1)] +
+                this.spec[j] +
+                this.spec[Math.min(NF - 1, j + 1)] +
+                this.spec[Math.min(NF - 1, j + 2)]) /
+              5,
+            v0 = [],
+            v1 = [];
+          for (let j = 0; j < NF; j++) {
+            const v = sm(j);
+            v0.push(BASE - v * 300);
+            v1.push(BASE - clamp(v + live[j] / 64, 0, 1.1) * 300);
+          }
+          this.paint(c, s, v0, v1);
+        }
+        /* Opens the controls beside the pointer: the button row is always the part nearest to it. */
+        openAt(p, i) {
+          const b = this.state.items[i],
+            h = b && b.dyn && !isCut(b) ? PH1 : PH0,
+            left = p[0] + 24 + PW > W - 8,
+            up = p[1] - 28 + h > 758;
+          this.setState({
+            sel: i,
+            mode: '',
+            hover: null,
+            open: { x: clamp(left ? p[0] - 24 - PW : p[0] + 24, 8, W - PW - 8), y: up ? p[1] + 28 : p[1] - 28, left, up },
+          });
+        }
+        box() {
+          const s = this.state,
+            o = s.open,
+            b = s.items[s.sel];
+          if (!o || !b) return null;
+          const h = b.dyn && !isCut(b) ? PH1 : PH0;
+          return { x: o.x, y: clamp(o.up ? o.y - h : o.y, 66, 758 - h), h };
+        }
+        listen(f, q) {
+          if (this.bp) this.bp.Q.value = q;
+          this.solo = f;
+          if (!this.state.playing) {
+            this.auto = true;
+            this.play().then(() => {
+              if (this.bp) this.bp.Q.value = q;
+            });
+          }
+          this.wake();
+        }
+        quiet() {
+          this.solo = 0;
+          if (this.auto && this.state.playing) {
+            this.auto = false;
+            this.stop();
+          }
+          this.wake();
+        }
+        knob(key) {
+          const i = this.state.sel,
+            b = this.state.items[i],
+            d = DEF[key],
+            p = clamp(d[1].to(b[key]), 0, 1),
+            z = d[3] || 0,
+            off = (key === 'g' && isCut(b)) || (key === 'w' && b.shape !== 'bell'),
+            set = (v) => this.patch(i, { [key]: d[1].from(clamp(v, 0, 1)) });
+          return {
+            name: d[0],
+            text: off ? '–' : d[2](b[key]),
+            pos: p,
+            at: (p * 100).toFixed(1),
+            left: (Math.min(p, z) * 100).toFixed(1),
+            wid: (Math.abs(p - z) * 100).toFixed(1),
+            off,
+            o: off ? 0.4 : 1,
+            color: key === 'g' ? BAND[b.c] : CTL,
+            change: (e) => {
+              if (!this.turn) {
+                this.save();
+                set(+e.target.value);
+              }
+            },
+            mouse: (e) => {
+              e.preventDefault();
+              e.currentTarget.focus({ focusVisible: false });
+            },
+            down: (e) => {
+              e.currentTarget.setPointerCapture(e.pointerId);
+              this.turn = { y: AX(e), p, saved: false };
+            },
+            move: (e) => {
+              const g = this.turn;
+              if (!g) return;
+              const dy = AX(e) - g.y;
+              if (!dy) return;
+              if (!g.saved) {
+                g.saved = true;
+                this.save();
+              }
+              g.p = clamp(g.p + dy / (e.shiftKey ? SENS * 5 : SENS), 0, 1);
+              g.y = AX(e);
+              set(g.p);
+            },
+            up: () => {
+              this.turn = null;
+            },
+          };
+        }
+        vals() {
+          const s = this.state,
+            b = s.items[s.sel],
+            bx = s.mode ? null : this.box(),
+            hv = s.hover,
+            zf = s.mode && b && s.mode !== 'listen' ? b.f : hv ? fOf(clamp(hv[0], 2, W - 2)) : 0,
+            zn = zf ? this.zone(zf) : null,
+            dyn = !!b && b.dyn && !isCut(b);
+          const fresh = (f, g) => ({
+            f,
+            g,
+            w: 0.9,
+            shape: 'bell',
+            on: true,
+            dyn: false,
+            thr: -40,
+            att: 4,
+            rel: 90,
+            c: [0, 1, 2, 3, 4, 5, 6, 7].find((n) => !s.items.some((q) => q.c === n)),
+          });
+          const hear = () => {
+              this.listen(b.f, b.shape === 'bell' ? clamp(qOf(b), 0.8, 8) : 1);
+              this.setState({ hearing: true });
+            },
+            unhear = () => {
+              if (this.solo) this.quiet();
+              if (this.state.hearing) this.setState({ hearing: false });
+            };
+          const over = hv && !s.mode ? this.near(hv) : -1,
+            tagText = !zf
+              ? ''
+              : over >= 0
+                ? say(s.items[over]) + (s.items[over].shape === 'bell' ? ' at ' + hz(s.items[over].f) : '')
+                : s.mode === 'listen'
+                  ? 'Hearing ' + TAG(zn[0].toLowerCase(), zf)
+                  : s.mode === 'drag'
+                    ? say(b) + (b.shape === 'bell' ? ' at ' + hz(b.f) : '')
+                    : TAG(zn[0], zf);
+          const at = hv || [0, 0],
+            full = s.items.length >= 8;
+          return {
+            intro: s.intro,
+            tag: !!hv && !bx && !!tagText,
+            tagText: s.msg || tagText,
+            tagX: clamp(at[0] + 16, 8, W - 250).toFixed(0),
+            tagY: clamp(at[1] - 36, 62, 720).toFixed(0),
+            tagBg: s.mode ? TAGS[0] : TAGS[2],
+            tagInk: s.mode ? TAGS[1] : TAGS[3],
+            cursor: over >= 0 || s.mode === 'drag' ? 'pointer' : 'crosshair',
+            open: !!bx,
+            px: bx ? bx.x.toFixed(0) : 0,
+            py: bx ? bx.y.toFixed(0) : 0,
+            ph: bx ? bx.h : PH0,
+            stack: s.open && s.open.up ? 'column-reverse' : 'column',
+            side: s.open && s.open.left ? 'row-reverse' : 'row',
+            origin: s.open ? (s.open.left ? 'right ' : 'left ') + (s.open.up ? 'bottom' : 'top') : 'left top',
+            title: b ? 'Band at ' + hz(b.f) : '',
+            on: !!b && b.on,
+            onText: b && b.on ? 'On' : 'Off',
+            shape: b ? b.shape : 'bell',
+            dyn,
+            cut: !!b && isCut(b),
+            hearing: !!s.hearing,
+            knobs: b ? ['g', 'f', 'w'].map((q) => this.knob(q)) : [],
+            dynKnobs: dyn ? ['thr', 'att', 'rel'].map((q) => this.knob(q)) : [],
+            del: () => {
+              this.remove();
+              this.setState({ open: null, hover: null });
+            },
+            hear: (e) => {
+              e.currentTarget.setPointerCapture(e.pointerId);
+              hear();
+            },
+            unhear,
+            hearKey: (e) => {
+              if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) {
+                e.preventDefault();
+                hear();
+              }
+            },
+            toggleOn: () => this.edit({ on: !b.on }),
+            setShape: (e) => this.edit({ shape: e.target.value }),
+            esc: (e) => {
+              if (e.key === 'Escape') this.setState({ open: null });
+            },
+            toggleDyn: () => {
+              const o = { dyn: !b.dyn };
+              if (o.dyn) {
+                const L = this.levels(b).sort((x, y) => x - y),
+                  hi = L[Math.floor(NT * 0.97)];
+                o.thr = clamp(Math.max(hi - 9, (hi + L[NT >> 1]) / 2), -80, 0);
+              }
+              this.edit(o);
+            },
+            addBand: () => {
+              if (full) return;
+              const i = s.items.length;
+              this.setState(
+                (q) => Object.assign(this.snap(q), { items: q.items.concat([fresh(1000, 0)]), intro: false }),
+                () => this.openAt([xOf(1000), YC], i),
+              );
+            },
+            ticks: [50, 100, 200, 500, 1000, 2000, 5000, 10000].map((f) => ({ x: xOf(f).toFixed(0), t: f < 1000 ? '' + f : f / 1000 + 'k' })),
+            more: this.more(b, bx),
+            points: s.items.map((n, i) => ({
+              x: xOf(n.f).toFixed(0),
+              y: this.nodeY(n).toFixed(0),
+              selected: i === s.sel,
+              label: this.zone(n.f)[0] + ', ' + hz(n.f) + ', ' + signed(n.g),
+              pick: () => this.openAt([xOf(n.f), this.nodeY(n)], i),
+              key: this.keys(i),
+            })),
+            down: (e) => {
+              this.commit();
+              if (!s.ready || (e.button !== undefined && e.button > 0)) return;
+              e.currentTarget.setPointerCapture(e.pointerId);
+              const p = this.at(e),
+                i = this.near(p),
+                was = !!s.open;
+              this.drag = { x: p[0], y: p[1], i, was, moved: false, dx: i >= 0 ? xOf(s.items[i].f) - p[0] : 0, g: i >= 0 ? s.items[i].g : 0 };
+              if (i >= 0) {
+                const b = s.items[i];
+                this.setState({ sel: i, open: null, hover: p });
+                this.wait = setTimeout(() => {
+                  const d = this.drag;
+                  if (d && !d.moved) this.listen(b.f, b.shape === 'bell' ? clamp(qOf(b), 0.8, 8) : 1);
+                }, 380);
+              } else {
+                this.setState({ open: null, hover: p });
+                this.wait = setTimeout(() => {
+                  const d = this.drag;
+                  if (!d || d.i >= 0) return;
+                  d.heard = true;
+                  this.listen(fOf(clamp(d.x, 2, W - 2)), 2.2);
+                  this.setState({ mode: 'listen', intro: false });
+                }, 280);
+              }
+            },
+            move: (e) => {
+              const p = this.at(e),
+                d = this.drag;
+              if (!d) {
+                const q = this.box();
+                if (q && !s.mode) {
+                  const far = Math.hypot(Math.max(q.x - p[0], 0, p[0] - q.x - PW), Math.max(q.y - p[1], 0, p[1] - q.y - q.h));
+                  this.setState(far > 150 ? { open: null, hover: p } : { hover: p });
+                  return;
+                }
+                this.setState({ hover: p });
+                return;
+              }
+              this.setState({ hover: p });
+              const dx = p[0] - d.x,
+                dy = p[1] - d.y;
+              if (d.i < 0) {
+                if (d.heard && Math.abs(dy) < 16) {
+                  this.solo = fOf(clamp(p[0], 2, W - 2));
+                  d.x = p[0];
+                  this.wake();
+                  return;
+                }
+                if (Math.abs(dy) < 8 || this.state.items.length >= 8) return;
+                clearTimeout(this.wait);
+                if (this.solo) this.quiet();
+                d.i = this.state.items.length;
+                d.x = p[0];
+                d.moved = true;
+                d.g = 0;
+                this.setState((q) =>
+                  Object.assign(this.snap(q), {
+                    items: q.items.concat([fresh(clamp(fOf(p[0]), 28, 19000), clamp(-dy / PX, -24, 24))]),
+                    sel: d.i,
+                    mode: 'drag',
+                    intro: false,
+                  }),
+                );
+                return;
+              }
+              if (!d.moved) {
+                if (Math.hypot(dx, dy) < 4) return;
+                d.moved = true;
+                clearTimeout(this.wait);
+                if (this.solo) this.quiet();
+                this.save();
+                this.setState({ mode: 'drag', intro: false });
+              }
+              const n = this.state.items[d.i],
+                o = { f: clamp(fOf(p[0] + d.dx), 28, 19000) };
+              if (n && !isCut(n)) o.g = clamp(d.g - dy / PX / (n.shape === 'bell' ? 1 : 0.5), -24, 24);
+              this.patch(d.i, o);
+            },
+            up: (e) => {
+              const d = this.drag;
+              clearTimeout(this.wait);
+              this.drag = null;
+              if (this.solo) this.quiet();
+              if (!d) return;
+              const p = this.at(e);
+              if (d.i >= 0) this.openAt(p, d.i);
+              else this.setState({ mode: '', hover: p });
+            },
+            leave: () => {
+              if (!this.drag && !this.state.open) this.setState({ hover: null });
+            },
+            dbl: (e) => {
+              const p = this.at(e),
+                i = s.items.length;
+              if (!s.ready || full || this.dotAt(p) >= 0) return;
+              this.setState(
+                (q) => Object.assign(this.snap(q), { items: q.items.concat([fresh(clamp(fOf(p[0]), 28, 19000), 0)]), intro: false }),
+                () => this.openAt(p, i),
+              );
+            },
+          };
+        }
+        paint(c, s, v0, v1) {
+          const on = (i) => i === s.sel && !!(s.open || s.mode),
+            line = Array.from(this.shown, (v) => clamp(YC - v * PX, TOPY - 9, BASE + 9)),
+            clip = (fn) => {
+              c.save();
+              c.beginPath();
+              c.rect(0, TOPY, W, BASE - TOPY);
+              c.clip();
+              fn();
+              c.restore();
+            };
+          c.lineJoin = 'round';
+          c.fillStyle = '#12171c';
+          c.fillRect(0, 0, W, H);
+          const a = usual(this),
+            U = 64 * PX,
+            before = Array.from(a, (v) => BASE - v * U),
+            after = before.map((y, j) => clamp(y - this.shown[j] * PX, TOPY, BASE + 4)),
+            now = v1.map((_, j) => {
+              let v = 0;
+              for (let k = -3; k <= 3; k++) v += this.spec[clamp(j + k, 0, NF - 1)];
+              return Math.max(after[j], BASE - ((v / 7) * 64 + this.shown[j]) * PX);
+            });
+          clip(() => {
+            c.fillStyle = '#1f272e';
+            area(c, after);
+            if (s.playing) {
+              c.fillStyle = '#3d4a56';
+              area(c, now);
+            } else {
+              c.fillStyle = '#2f3a44';
+              area(c, after);
+            }
+            if (this.solo) {
+              c.fillStyle = glow(c, xOf(this.solo), '243,246,248', 0.45);
+              area(c, after);
+            }
+            const hov = s.hover && !s.mode ? this.near(s.hover) : -1;
+            change(c, this, s, before, after, hov >= 0 ? hov : s.mode === 'drag' || s.open ? s.sel : -1);
+            c.setLineDash([6, 5]);
+            c.lineWidth = 1.75;
+            c.strokeStyle = '#a9b6c1';
+            trace(c, before);
+            c.setLineDash([]);
+            c.lineWidth = 3;
+            c.strokeStyle = '#ffffff';
+            trace(c, after);
+            s.items.forEach((b, i) => {
+              if (!b.on || s.orig || isCut(b) || Math.abs(b.g) < 1.5) return;
+              const x = xOf(b.f),
+                y0 = BASE - a[clamp(Math.round((x / W) * NF - 0.5), 0, NF - 1)] * U,
+                now1 = b.dyn && s.playing,
+                y1 = now1 ? after[clamp(Math.round((x / W) * NF - 0.5), 0, NF - 1)] : this.nodeY(b),
+                d = up(b) ? -1 : 1,
+                e = y1 - d * (now1 ? 4 : 15);
+              if ((e - y0) * d < 8) return;
+              c.strokeStyle = c.fillStyle = '#ffffff';
+              c.lineWidth = 2;
+              c.beginPath();
+              c.moveTo(x, y0);
+              c.lineTo(x, e - d * 5);
+              c.stroke();
+              c.beginPath();
+              c.moveTo(x - 6, e - d * 8);
+              c.lineTo(x + 6, e - d * 8);
+              c.lineTo(x, e);
+              c.closePath();
+              c.fill();
+            });
+          });
+          s.items.forEach((b, i) => handle(c, this, s, b, i, on(i)));
+          if (!s.orig) {
+            labels(c, this, s, (b) => word(b.f));
+          }
+        }
+        /* Typed values: "2.5k", "-6" and "0,7" all work. */
+        commit() {
+          const d = this.state.ed;
+          if (!d) return;
+          let v = parseFloat(d.v.replace(',', '.').replace('−', '-'));
+          if (d.k === 'f' && /k/i.test(d.v)) v *= 1000;
+          if (d.k === 'thr' && v > 0) v = -v;
+          this.setState({ ed: null });
+          if (!isFinite(v) || !d.dirty || !this.state.items[d.i]) return;
+          const m = DEF[d.k][1];
+          this.save();
+          this.patch(d.i, { [d.k]: m.from(clamp(m.to(Math.max(v, d.k === 'g' || d.k === 'thr' ? -99 : 0.001)), 0, 1)) });
+        }
+        more(b, bx) {
+          const s = this.state,
+            i = s.sel,
+            SH = [
+              ['bell', 'Bell', 'Bell'],
+              ['lo', 'LoSh', 'Low shelf'],
+              ['hi', 'HiSh', 'High shelf'],
+              ['lc', 'LoCt', 'Low cut'],
+              ['hc', 'HiCt', 'High cut'],
+            ];
+          const field = (k) => {
+            const q = this.knob(k),
+              ed = s.ed && s.ed.k === k && s.ed.i === i ? s.ed : null,
+              off = q.off || (k.length > 1 && !b.dyn);
+            return Object.assign(q, {
+              off,
+              o: off ? 0.45 : 1,
+              typeName: 'Type ' + q.name.toLowerCase(),
+              value: ed ? ed.v : q.text,
+              focus: (e) => {
+                const t = e.target;
+                this.setState({ ed: { i, k, v: q.text } }, () => t.select());
+              },
+              type: (e) => this.setState({ ed: { i, k, v: e.target.value, dirty: true } }),
+              done: () => this.commit(),
+              enter: (e) => {
+                if (e.key === 'Enter') e.target.blur();
+                else if (e.key === 'Escape') {
+                  e.stopPropagation();
+                  this.setState({ ed: null });
+                }
+              },
+            });
+          };
+          return {
+            byp: !!b && !b.on,
+            tone: b && b.on ? BAND[b.c] : '#b4c0ca',
+            say: b ? (b.on ? say(b) + (b.dyn && !isCut(b) ? ', when too loud' : '') : 'Switched off') : '',
+            title: b ? 'Band ' + (i + 1) + '  ' + NOTE(b.f) : '',
+            a: b ? ['g', 'f', 'w'].map(field) : [],
+            d: b ? ['thr', 'att', 'rel'].map(field) : [],
+            shapes: SH.map((q, n) => ({
+              name: q[1],
+              full: q[2],
+              key: n + 1,
+              on: !!b && b.shape === q[0],
+              dim: '#a9afba',
+              pick: () => this.edit({ shape: q[0] }),
+            })),
+          };
+        }
+        componentDidMount() {
+          this.timer = setTimeout(() => {
+            this.buf = makeLoop();
+            this.lev = analyze(this.buf);
+            this.loaded();
+            this.setState({ ready: true });
+          }, 30);
+          this.press = (e) => {
+            const s = this.state,
+              k = e.key.toLowerCase(),
+              v = this.renderVals(),
+              b = s.items[s.sel],
+              tag = e.target && e.target.tagName;
+            if (!s.ready || e.altKey || tag === 'SELECT' || (tag === 'INPUT' && e.target.type === 'text')) return;
+            if (e.ctrlKey || e.metaKey) {
+              if (k === 'z' && !e.shiftKey) v.undo();
+              else if (k === 'y' || k === 'z') v.redo();
+              else return;
+              e.preventDefault();
+              return;
+            }
+            if (k === 's') {
+              if (b && !e.repeat) v.hearKey({ key: ' ', repeat: false, preventDefault() {} });
+              return;
+            }
+            if (e.repeat) return;
+            if (k === ' ' && tag !== 'BUTTON') {
+              e.preventDefault();
+              v.play();
+            } else if (k === 'o') v.toggleOrig();
+            else if (k === 'n') v.addBand();
+            else if (b && k === 'b') v.toggleOn();
+            else if (b && k === 'd' && !isCut(b)) v.toggleDyn();
+            else if (b && '12345'.includes(k)) v.more.shapes[k - 1].pick();
+            else if (b && k === 'delete' && !(e.target.classList && e.target.classList.contains('p'))) v.del();
+            else if (k === 'escape') this.setState({ open: null });
+          };
+          this.lift = (e) => {
+            if (e.key.toLowerCase() === 's' && this.state.hearing) this.renderVals().unhear();
+          };
+          document.addEventListener('keydown', this.press);
+          document.addEventListener('keyup', this.lift);
+        }
+        componentWillUnmount() {
+          document.removeEventListener('keydown', this.press);
+          document.removeEventListener('keyup', this.lift);
+          clearTimeout(this.timer);
+          cancelAnimationFrame(this.raf);
+          if (this.ctx) this.ctx.close();
+        }
+        /* Handles sit on the finished sound: its usual level plus every change at that frequency. */
+        nodeY(b) {
+          if (!this.lev) return YC;
+          const p = clamp((xOf(b.f) / W) * NF - 0.5, 0, NF - 1.01),
+            j = Math.floor(p),
+            a = usual(this),
+            v = a[j] + (a[j + 1] - a[j]) * (p - j);
+          let g = 0;
+          this.state.items.forEach((q) => {
+            if (q.on || q === b) g += mag(q, b.f, isCut(q) ? -1 : q.g);
+          });
+          return clamp(BASE - v * 64 * PX - g * PX, 70, BASE - 12);
+        }
+      }
+
+      const C = (window.C = new Component());
+      C.start(document.getElementById('root'));
+    </script>
+  </body>
+</html>

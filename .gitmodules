@@ -10,4 +10,4 @@
 	url = https://github.com/ZL-Audio/zldsp_fft
 [submodule "gui"]
 	path = source/gui
-	url = https://github.com/ZL-Audio/ZLGUI
+	url = https://github.com/mtunix/ZLGUI

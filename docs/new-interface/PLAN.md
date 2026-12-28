@@ -1,0 +1,268 @@
+# Plan: the new interface on the ZL Equalizer 2 engine
+
+What it should look like and do is in [SPEC.md](SPEC.md). This file says how to build it.
+Code facts were read from upstream commit `aa92a630` (after 1.4.2, on the way to 1.5.0).
+
+## Status
+
+| Phase | What the user gets | Status |
+|---|---|---|
+| 0 | Own name and IDs, a test program, pictures of the editor from the command line | not started |
+| 1 | The picture, drawn from the real parameters, with a stand-in for the sound | not started |
+| 2 | The live sound | not started |
+| 3 | Dragging, the panel at the pointer, undo | not started |
+| 4 | Listening, and "only when too loud" | not started |
+| 5 | Everything the mock leaves out | needs a mock first |
+| 6 | Speed, hosts, release | not started |
+
+Open decisions for the owner are [at the end](#open-decisions).
+
+## In short
+
+Replace what `PluginEditor` shows. Keep the audio engine, the parameters and the saved state as they are.
+The new view is its own component with its own files. It reads the same engine outputs the old panels read, and
+writes the same parameters. The engine needs **one** small addition: hearing a spot where there is no band (phase 4).
+
+**Not planned:** changing how anything sounds, changing parameter IDs, reading other plugins' sessions.
+
+## What is there already
+
+| Need | Use | Where |
+|---|---|---|
+| Sound before and after the EQ | `getAnalyzerSender()`: stream 0 is the input, 1 the output, 2 the side-chain | `source/zlp/controller.hpp`, `source/dsp/analyzer/` |
+| Spectrum in dB: FFT at three sizes, smoothing, tilt | the steps in `FFTPanel::run` | `source/panel/curve_panel/fft_panel/fft_panel.cpp` |
+| Exact response of a band | `Ideal` filters as in `ResponsePanel::updateCurveMags`, including scaled low/high pass | `source/panel/curve_panel/response_panel/response_panel.cpp` |
+| Gain of a dynamic band right now | `getCurrentGain(band)` | `controller.hpp` |
+| Side-chain level, for a threshold | `getSideLoudness(band)`; updated only for a dynamic band with a manual absolute threshold while the editor is open | `controller.hpp`, `controller.cpp` |
+| Hearing one band | `base_.setSoloWholeIdx(band)`, off = `2 * kBandNum`; `SoloPanel` passes it to the controller | `source/panel/curve_panel/response_panel/solo_panel.cpp` |
+| Free band, delete band, save and restore a band | `findOffBand`, `turnOffBand`, `writeBandToValueTree`, `applyBandFromValueTree` | `source/panel/helper/band_helper.hpp` |
+| Safe order when making a band | set everything first, switch it on last | `MouseEventPanel::mouseDoubleClick` in `dragger_panel/mouse_event_panel.cpp` |
+| Passing paths from a worker to the message thread | `TriBuffer`, `Notifier` | `source/panel/helper/tri_buffer.hpp`, `source/chore/thread/notifier.hpp` |
+| Sliders, attachments, tooltips | ZLGUI | `source/gui` (submodule, our fork) |
+
+### Traps
+
+- **The analyser FIFO and the `Notifier` flags have one reader.** `check()` clears the flag. The old
+  `CurvePanel` and the new view must never both exist; build one or the other.
+- **The EQ curve and the spectrum have separate dB scales today** (`PEQMaxDB` against `PFFTTopDB`/`PFFTMinDB`).
+  The new picture needs one. This is why it cannot be made by restyling the old panels.
+- **There is no undo.** `parameters_` is created with a `nullptr` undo manager.
+- **There is no long-term average** for ordinary use. `SpectrumAccumulator` (EQ match) averages everything since
+  reset with equal weight, so it never forgets.
+- **Solo works only on a band that exists**, and it filters the sound *before* the EQ. The mock listens after it.
+  Keep the engine's way.
+- `total_gain_scale` scales all gains. The picture must show the scaled gain; the panel shows the band's own.
+- `SelectedBand` = `kBandNum` means nothing is selected.
+- Accessibility (`source/accessibility/`, macOS and Windows) takes a reference to the old `MatchControlPanel`
+  in the `PluginEditor` constructor. It needs a new home before the old panels can go.
+
+## Structure
+
+New files in `source/panel/sound_view/`, namespace `zlpanel::sound`. CMake finds them by itself.
+The first five hold no JUCE components, so the test program can check them directly.
+
+| File | Job |
+|---|---|
+| `sound_scale.hpp` | Frequency ↔ x and dB ↔ y. The only place that knows pixels per dB |
+| `usual_level.hpp` | The running average: add a frame, read the level, freeze, reset |
+| `band_share.hpp` | Who owns the change in a column: colours for drawing, and the band under a point. **Drawing and clicking use the same function** |
+| `band_words.hpp` | Zone words, sentences, number text, and reading typed numbers |
+| `band_edit.hpp` | Panel values ↔ parameters, for one band, including the dynamic mapping |
+| `edit_history.*` | Undo and redo |
+| `sound_model.*` | Worker thread: spectrum, usual level, band responses → one `SoundFrame` in a `TriBuffer` |
+| `sound_view.*` | Paints a `SoundFrame`; mouse, wheel and keys |
+| `band_panel.*` | The panel at the pointer |
+| `top_bar.*`, `sound_look.*` | Top bar; colours, sizes, font |
+| `new_main_panel.*` | Puts them together, with the same calls `PluginEditor` makes on `MainPanel` (`startThreads`, `stopThreads`, `repaintCallBack`) |
+
+`SoundFrame` holds, for 520 columns: before, after and now (y values), the gain shown, and each band's share;
+plus position and live gain per band.
+
+**The switch.** A CMake option `ZL_NEW_INTERFACE` picks which main panel `PluginEditor` builds. It is on by default from
+phase 3. With it off, the old interface still works, to compare against. Phase 6 removes the option and the old panels.
+
+**Upstream files we edit:** `PluginEditor.*`, `CMakeLists.txt`, the names and folders in phase 0, and
+`controller.*` in phase 4. Nothing else before phase 6.
+
+## From the mock to the parameters
+
+Every ID below ends in the band number. Write with `updateValue`, or begin/end a gesture around a drag so hosts record it as one move.
+
+| In the interface | Parameters |
+|---|---|
+| Frequency | `freq` |
+| Gain | `gain`; for a dynamic band `target_gain` |
+| Width in octaves, *w* | `q` = √(2^w) / (2^w − 1), and back: w = 2·asinh(1 / 2q) / ln 2 |
+| Bell, Low shelf, High shelf, Low cut, High cut | `filter_type` 0, 1, 3, 4 (High Pass), 2 (Low Pass) |
+| On / Off | `filter_status` On / Bypass |
+| Delete | `turnOffBand`, which sets `filter_status` to Off |
+| Only when too loud | see below |
+| Threshold | `threshold_mode` Manual, `threshold_reference` Abs, `absolute_threshold` |
+| Attack, Release | `attack`, `release` |
+| Original | `total_bypass` |
+| Colour | band number modulo 8. `findOffBand` gives the lowest free one, so the first eight differ. Nothing to save |
+
+**Only when too loud.** The engine moves a band from `gain` to `target_gain` as the sound passes the threshold.
+
+- On: `target_gain` ← `gain`, `side_lr_mode` ← `lr_mode`, `side_link` on, `dynamic_bypass` off, `dynamic_on` on, `gain` ← 0.
+  `turnOnOffDynamic` is the model for the order, but it picks its own target, so write our own in `band_edit.hpp`.
+- Off: `gain` ← `target_gain`, then `turnOnOffDynamic(…, false, …)` to reset the rest.
+- The threshold starts on **Auto**, the engine's default. The row reads "Auto"; moving it or typing switches to Manual.
+- A session may hold a dynamic band whose `gain` is not 0. Then the picture shows `getCurrentGain`, the label
+  reads "−2 … −8 dB", and Gain edits `target_gain`. Never change `gain` just because the panel was opened.
+
+**Undo.** `edit_history` keeps snapshots of whole bands. One step begins when a drag, wheel run, typed value or button starts and ends
+with it. Only bands touched in that step are stored and restored. Changes from the host's automation are
+not steps. Store normalised values, not text as `writeBandToValueTree` does, so undo is exact.
+
+**Stereo.** The view shows the average of both channels. A Stereo band counts in full. For Left, Right, Mid or Side
+bands, average the power of the two channels: `10·log10((1 + 10^(g/10)) / 2)`. That is exact when both halves are equally
+loud and close enough otherwise. Clicking still finds them.
+
+## The usual level
+
+The mock knows its loop; the plugin has to learn. This is the part most likely to feel wrong, so it gets its own rules:
+
+- Per column, a decaying mean of the 4th power of the 0..1 level, time constant about 10 s. While less than that has
+  been heard, divide by the weight so far, so the line is useful within a second.
+- **Silence does not count.** Skip frames below about −80 dB, so a pause does not pull the line down.
+- **The line holds still while the mouse is down or the panel is open.** Keep learning, but apply it afterwards, eased over half a second. Nobody can aim at a moving handle.
+- Before any sound has arrived: a flat line at mid-height. Every edit works on it.
+- Keep the last line in the processor, not in the session, so reopening the editor shows it at once. Forget it when
+  the sample rate changes.
+- Vertical range: 64 dB with the top set by `PFFTTopDB`. In phase 2, try choosing the top automatically from the first seconds.
+
+## Phases
+
+Each ends with a build that runs, its tests passing, and pictures next to the mock's for the owner.
+
+### 0. Own identity, tests, pictures
+
+Needs the name.
+
+- `CMakeLists.txt`: `PROJECT_NAME`, `PLUGIN_CODE`, `PRODUCT_NAME`, `COMPANY_NAME`, `PLUGIN_MANUFACTURER_CODE`, `BUNDLE_ID`,
+  `LV2URI`. All must differ from ZL's, or a host mixes the two up. They cannot change after a release.
+- Folders named "ZL Audio": `source/state/property.hpp`, `preset_browser.cpp`, `match_control_panel.hpp`, `ui_setting_panel.cpp`. Otherwise we overwrite the settings of an installed ZL Equalizer.
+- ZL's logos are **not** under the AGPL (see the README, *License*). Replace `assets/logo.svg`, `assets/zlaudio.svg`, `docs/*.svg`,
+  `packaging/` icons, banner and dialog, and their use in `logo_panel.cpp`. Also the title in `accessible_layer.cpp`.
+- Keep: licence files, headers, copyright of ZL Audio, and a credit "based on ZL Equalizer 2" in the README and the credit panel. The source must stay public.
+- Workflows: remove `sync.yml` (mirrors to Gitee) and the signing parts of `cmake_release.yml`, with `packaging/signpath.xml`.
+- `tests/`: a console program on `juce::UnitTest`, run by CTest, behind `ZL_BUILD_TESTS`. The repository has no tests today.
+- `tools/snapshot`: a program that builds the processor and editor, sets the mock's four bands, feeds it a sound file or noise,
+  and writes a PNG through `createComponentSnapshot`. This is how an agent sees its work.
+
+**Done when** the plugin loads beside an installed ZL Equalizer 2, each keeping its own settings, and `snapshot` writes a picture of the old interface.
+
+### 1. The picture
+
+- `sound_scale`, `band_share`, `band_words`, `sound_look`, the response half of `sound_model`, and painting in `sound_view`.
+- Sound: a fixed curve compiled into the snapshot tool and tests, not into the plugin; the plugin shows the flat line.
+- Stripes: clip to the taken-away area and stroke one path of diagonals with the same horizontal gradient as the tint.
+- Embed Figtree (OFL, add its licence to `licenses/`).
+
+**Tests**: x and y there and back; responses equal `ResponsePanel`'s for each filter type; shares add to 1 or are none; the band under
+six points of the mock's start state; every sentence in the spec.
+**Done when** snapshots of start, seven bands and Original match screenshots 02, 05 and 06, apart from the shape of the sound.
+
+### 2. The live sound
+
+- `sound_model` takes over reading the FIFO as `FFTPanel::run` does. Tilt 3.2 dB per octave.
+- `usual_level`, the "now" shape, easing, and "playing" = sound within the last 300 ms.
+- **The after line is computed**, before + gain, not measured, so it answers a drag at once even in a pause.
+
+**Tests**: steady noise settles to its true level; silence changes nothing; held during a drag; a sudden 20 dB drop is
+followed within about 20 s; a 6 dB boost moves the after line by 6 dB on the same scale as the sound.
+**Done when** real music looks right to the owner in a host, and the measured output agrees with the after line within 1.5 dB on steady noise.
+
+### 3. Hands on
+
+- Hit testing, tag, drag, push and pull, double-click, wheel, arrow keys; `band_panel`; `edit_history`; top bar.
+- The panel is a child of the view, not a window: hosts handle extra windows badly.
+- Shortcuts only work when the host passes keys on. Everything must have a button or a gesture too.
+- Keep the host's right-click parameter menu (`PluginEditor` finds parameters by component ID), including on the panel's sliders.
+
+**Tests**: panel placement at the four corners and edges, always inside, Delete within 40 px; typed numbers; one undo step per gesture;
+undo restores exact values; automation makes no step; dragging sends one begin and one end to the host.
+**Done when** every row of the gesture table in the spec works in a host. Turn `ZL_NEW_INTERFACE` on by default.
+
+### 4. Listening, and only when too loud
+
+- Holding on a band: `setSoloWholeIdx`. Holding on empty sound needs the engine addition: `Controller::setListenSpot(freq, q)` and
+  `clearListenSpot()`, atomics plus a `Notifier` like the solo's, read in `prepareStatus`; `solo_filter_` runs as a band pass with Q 2.2
+  on the stereo input, without needing a band. It fades in and out over about 20 ms.
+- **Listening must always end**: mouse up, lost mouse capture, lost focus, hidden or closed editor, deleted band. It is never saved.
+- The dynamic mapping above, "waiting" and "now −7.5 dB" from `getCurrentGain`, extra rows.
+
+**Tests**: switching dynamic on and off returns the same `gain`; opening the panel on an old session changes no parameter; output is
+bit-identical to upstream when nobody is listening; listening ends in each case above.
+**Done when** the owner has judged holding, sweeping and letting go by ear, with no clicks.
+
+### 5. What the mock leaves out
+
+Everything the old interface can do must stay reachable. Mock these first, in the same style, and get them approved:
+
+| Feature | Suggestion |
+|---|---|
+| Notch, Band pass, Tilt, Flat tilt, All pass, Flat gain | More entries in Shape. All pass changes no level, so it needs its own drawing |
+| Slope, 6 to 96 dB/oct | For cuts, in the place of the disabled Gain row |
+| Left, Right, Mid, Side | A small choice in the panel, a letter on the handle |
+| Side-chain filter, knee, RMS, lookahead | "More" in the dynamic rows |
+| Several bands at once | Drag with Shift held to select; the panel then edits all |
+| EQ match, presets, output, auto gain, phase, filter structure, analyser settings | One menu in the top bar; reuse the old panels inside it at first |
+| Tooltips in seven languages | The new words need translating too |
+| Screen readers | Give the new controls names and values, and move the `MatchControlPanel` reference |
+
+### 6. Ready for people
+
+- Speed: painting under 6 ms on average at 1280×800 with 8 bands, and no more processor use than the old interface.
+- Sizes from the old minimum of 600×345 upwards, at 100 to 200 % scaling. At small sizes the panel may cover the picture; it must still fit.
+- `pluginval` at strictness 10 as in `cmake_full_test.yml`; hosts on Linux, macOS and Windows; old ZL-format presets still load.
+- Remove `ZL_NEW_INTERFACE` and unused old panels. Do this last: it makes merging from upstream harder.
+
+## Building
+
+Needs CMake 3.25+, Ninja, Clang 17+, and on Linux the development packages listed in the [README](../../README.md).
+
+```bash
+git submodule update --init --recursive
+cmake -S . -B Builds -G Ninja -DCMAKE_BUILD_TYPE=Release -DZL_HWY_STATIC_TARGET=AVX2 -DZL_JUCE_FORMATS="VST3;Standalone" -DZL_JUCE_COPY_PLUGIN=FALSE -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+cmake --build Builds
+```
+
+`ZL_HWY_STATIC_TARGET` is required; use `NEON` on ARM. `ZL_JUCE_COPY_PLUGIN=FALSE` keeps test builds out of the plugin folders.
+
+Checked on 2026-12-28 with these options on Linux (Clang 21, CMake 4.2, with ccache as compiler launcher): the unmodified code builds VST3 and
+Standalone in about six minutes with three jobs. It has not been run in a host yet.
+
+## Keeping up with upstream
+
+`main` follows ZL-Audio's `main`; `new-interface` merges it at each upstream release, and after phase 0 at least once per phase:
+
+```bash
+git fetch upstream
+```
+```bash
+git merge upstream/main
+```
+
+After a merge, check `zlp_definitions.hpp`, `FFTPanel::run`, `updateCurveMags` and `turnOnOffDynamic` for changes: the new code repeats
+their logic. `source/gui` points to our ZLGUI fork, currently identical to upstream. JUCE, highway and zldsp_fft
+stay on ZL-Audio's copies, since we change nothing there.
+
+1.5.0 is not released yet and still changes how thresholds are saved. Do not release before it is final.
+
+## Risks
+
+| Risk | What we do |
+|---|---|
+| The usual level feels jumpy or slow on real music | Its own phase, rules above, judged by the owner on real songs |
+| Very quiet or very loud tracks leave the picture | Automatic top in phase 2 |
+| 24 bands in eight colours | Labels and handles still tell them apart; look at it again with real use |
+| Gestures mean different things in different places (click, hold, drag) | Same time and distance limits as the mock, in one place, tuned in phase 3 |
+| Upstream changes a lot | New files, few edits, regular merges |
+
+## Open decisions
+
+1. **The name**, and with it the company name, codes and web address. Blocks phase 0; phase 1 could start before it.
+2. **Phase 5 needs a mock.** It can be made at any time before.
+3. Whether to sign and package for macOS and Windows, or start with Linux and unsigned builds. Phase 6.
