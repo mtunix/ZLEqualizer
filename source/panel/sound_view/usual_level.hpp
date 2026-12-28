@@ -1,0 +1,183 @@
+// Copyright (C) 2026 - zsliu98
+// This file is part of ZLEqualizer
+//
+// ZLEqualizer is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public License Version 3 as published by the Free Software Foundation.
+//
+// ZLEqualizer is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License along with ZLEqualizer. If not, see <https://www.gnu.org/licenses/>.
+
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdlib>
+
+#include "sound_scale.hpp"
+
+namespace zlpanel::sound {
+    /**
+     * learns how loud the sound usually is at every column, and gives the line to draw
+     *
+     * the average is a mean over time that slowly forgets and favours loud moments
+     * the line is what is shown: it follows the average, but stands still while it is held
+     *
+     * for every picture call add() with the new levels, if there are any, and then advance()
+     * nothing here allocates; use it from one thread
+     */
+    class UsualLevel {
+    public:
+        /** how fast old sound is forgotten */
+        static constexpr double kTimeConstant = 10.0;
+        /** the time the line takes to catch up after it was held */
+        static constexpr double kEaseSeconds = .5;
+        /** frames whose loudest part is below this do not count */
+        static constexpr float kSilenceDb = -80.f;
+        /** the line before any sound has arrived */
+        static constexpr float kNeutralLevel = .5f;
+        /** columns to each side that take part in the smoothing */
+        static constexpr int kSmooth = 7;
+        /** a single frame never counts for longer than this, however late it comes */
+        static constexpr double kLongestFrame = .25;
+
+        /** what was learned, to keep while the editor is closed */
+        struct Memory {
+            /** the average before smoothing, 0..1 */
+            std::array<float, kColumns> level{};
+            /** how much has been heard, from 0 (nothing) to 1; 0 makes the memory empty */
+            double weight{0.0};
+        };
+
+        UsualLevel() { reset(); }
+
+        /** forget everything and show the flat line at once, e.g., when the sample rate changes */
+        void reset() {
+            mean_.fill(0.0);
+            weight_ = 0.0;
+            target_.fill(kNeutralLevel);
+            line_.fill(kNeutralLevel);
+            start_ = line_;
+            ease_ = 1.0;
+        }
+
+        /**
+         * learn from one frame; the line changes at the next advance()
+         * @param level the level 0..1 of the sound before the EQ at every column
+         * @param loudest_db the loudest part of the frame in dB, before the tilt, to skip silence
+         * @param seconds the time this frame stands for
+         */
+        void add(const ColumnView level, const float loudest_db, const double seconds) {
+            if (!(loudest_db >= kSilenceDb) || !(seconds > 0.0)) {
+                return;
+            }
+            const auto first = !hasSound();
+            const auto portion = 1.0 - std::exp(-std::min(seconds, kLongestFrame) / kTimeConstant);
+            for (size_t i = 0; i < kColumns; ++i) {
+                // anything that is not a number counts as nothing
+                const auto x = level[i] > 0.f ? static_cast<double>(std::min(level[i], 1.f)) : 0.0;
+                mean_[i] += (x * x * x * x - mean_[i]) * portion;
+            }
+            weight_ += (1.0 - weight_) * portion;
+            updateTarget();
+            if (first) {
+                startEase();
+            }
+        }
+
+        /** move the line on by some seconds; call this for every picture, with or without sound */
+        void advance(const double seconds) {
+            if (held_) {
+                return;
+            }
+            if (ease_ < 1.0) {
+                ease_ = std::min(ease_ + std::max(seconds, 0.0) / kEaseSeconds, 1.0);
+            }
+            if (ease_ >= 1.0) {
+                line_ = target_;
+                return;
+            }
+            const auto portion = static_cast<float>(ease_ * ease_ * (3.0 - 2.0 * ease_));
+            for (size_t i = 0; i < kColumns; ++i) {
+                line_[i] = start_[i] + (target_[i] - start_[i]) * portion;
+            }
+        }
+
+        /** hold the line still while the mouse is down or the panel is open; learning goes on */
+        void setHeld(const bool held) {
+            if (held_ && !held) {
+                startEase();
+            }
+            held_ = held;
+        }
+
+        [[nodiscard]] bool isHeld() const { return held_; }
+
+        /** whether any sound was heard since the last reset */
+        [[nodiscard]] bool hasSound() const { return weight_ > 0.0; }
+
+        /** whether the line still moves without new sound, so that more pictures are needed */
+        [[nodiscard]] bool isEasing() const { return !held_ && ease_ < 1.0; }
+
+        /** the line to draw, 0..1 at every column */
+        [[nodiscard]] const std::array<float, kColumns>& getLine() const { return line_; }
+
+        void save(Memory& memory) const {
+            memory.weight = weight_;
+            for (size_t i = 0; i < kColumns; ++i) {
+                memory.level[i] = getLevel(i);
+            }
+        }
+
+        /** go on from a memory and show its line at once; an empty memory is the same as reset() */
+        void restore(const Memory& memory) {
+            reset();
+            if (!(memory.weight > 0.0)) {
+                return;
+            }
+            weight_ = std::min(memory.weight, 1.0);
+            for (size_t i = 0; i < kColumns; ++i) {
+                const auto x = static_cast<double>(memory.level[i]);
+                mean_[i] = x * x * x * x * weight_;
+            }
+            updateTarget();
+            line_ = target_;
+        }
+
+    private:
+        /** the 4th powers so far; while weight_ is below 1 they are too small by that factor */
+        std::array<double, kColumns> mean_{};
+        double weight_{0.0};
+        std::array<float, kColumns> target_{}, start_{}, line_{};
+        /** how far the line has come from start_ to target_, 0..1 */
+        double ease_{1.0};
+        bool held_{false};
+
+        void startEase() {
+            start_ = line_;
+            ease_ = 0.0;
+        }
+
+        [[nodiscard]] float getLevel(const size_t column) const {
+            return weight_ > 0.0 ? static_cast<float>(std::sqrt(std::sqrt(mean_[column] / weight_))) : 0.f;
+        }
+
+        void updateTarget() {
+            std::array<float, kColumns> level;
+            for (size_t i = 0; i < kColumns; ++i) {
+                level[i] = getLevel(i);
+            }
+            constexpr auto kLast = static_cast<int>(kColumns) - 1;
+            constexpr auto kTotal = static_cast<float>((kSmooth + 1) * (kSmooth + 1));
+            for (int i = 0; i <= kLast; ++i) {
+                auto sum = 0.f;
+                for (int k = -kSmooth; k <= kSmooth; ++k) {
+                    sum += static_cast<float>(kSmooth + 1 - std::abs(k))
+                        * level[static_cast<size_t>(std::clamp(i + k, 0, kLast))];
+                }
+                target_[static_cast<size_t>(i)] = sum / kTotal;
+            }
+        }
+    };
+}
