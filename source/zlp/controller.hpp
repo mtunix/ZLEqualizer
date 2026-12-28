@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <limits>
 #include <mutex>
 
@@ -38,6 +40,7 @@
 #include "../dsp/gain/gain.hpp"
 
 #include "../dsp/delay/integer_delay.hpp"
+#include "../dsp/chore/smoothed_value.hpp"
 
 #include "../chore/thread/notifier.hpp"
 
@@ -291,6 +294,32 @@ namespace zlp {
             to_update_.signal();
         }
 
+        /**
+         * hear only one spot of the input, without the EQ and without needing a band
+         *
+         * The sound fades over to a band pass in about 20 ms, before anything the solo does. Call it again to move the
+         * spot while listening. Nothing is heard while the plugin is bypassed.
+         * @param freq the frequency of the spot in Hz
+         * @param q the Q of the band pass
+         */
+        void setListenSpot(const double freq, const double q = 2.2) {
+            if (!std::isfinite(freq) || !std::isfinite(q)) {
+                return;
+            }
+            listen_freq_.store(std::clamp(freq, 10.0, 160000.0), std::memory_order::relaxed);
+            listen_q_.store(std::clamp(q, 0.025, 25.0), std::memory_order::relaxed);
+            listen_on_.store(true, std::memory_order::relaxed);
+            to_update_listen_.signal();
+            to_update_.signal();
+        }
+
+        /** fade back to the full sound; afterwards the output is exactly the same as if nobody had listened */
+        void clearListenSpot() {
+            listen_on_.store(false, std::memory_order::relaxed);
+            to_update_listen_.signal();
+            to_update_.signal();
+        }
+
         void setSoloGain(const double gain) {
             solo_gain_db_.store(gain, std::memory_order::relaxed);
             to_update_solo_gain_.signal();
@@ -507,6 +536,8 @@ namespace zlp {
             std::unique_ptr<zldsp::fft::RFFT<float>> fft{};
             std::unique_ptr<zldsp::filter::CorrectionCalculator<kBandNum, kFilterSize>> calculator{};
             StereoFIRProcessor<double> fir;
+            // the input, as late as the output of the FIR
+            zldsp::delay::IntegerDelay<double> dry_delay{};
 
             FIREngine(std::unique_ptr<zldsp::filter::CorrectionCalculator<kBandNum, kFilterSize>> calc,
                       const size_t default_fft_order, const size_t start_idx)
@@ -514,13 +545,25 @@ namespace zlp {
                   fir(fft, default_fft_order, start_idx) {
             }
 
-            void prepare(const double sample_rate) {
+            void prepare(const double sample_rate, const size_t max_num_samples) {
                 fir.prepare(sample_rate);
                 calculator->prepare(fir.getNumBin());
+                prepareDryDelay(sample_rate, max_num_samples);
+            }
+
+            void prepareDryDelay(const double sample_rate, const size_t max_num_samples) {
+                const auto latency = fir.getLatency();
+                dry_delay.prepare(sample_rate, max_num_samples, 2, static_cast<double>(latency) / sample_rate);
+                dry_delay.setDelayInSamples(latency);
+            }
+
+            void reset() {
+                fir.reset();
+                dry_delay.reset();
             }
         };
 
-        static std::unique_ptr<FIREngine> createFIREngine(size_t slot, double sample_rate);
+        static std::unique_ptr<FIREngine> createFIREngine(size_t slot, double sample_rate, size_t max_num_samples);
 
         FIREngine* prepareRequestedFIRLocked();
 
@@ -637,6 +680,16 @@ namespace zlp {
         zlchore::thread::Notifier to_update_solo_gain_{false};
         std::atomic<double> solo_gain_db_{0.};
         zldsp::gain::Gain<double> solo_gain_{};
+        // listening to a spot
+        std::atomic<bool> listen_on_{false};
+        std::atomic<double> listen_freq_{1000.0}, listen_q_{2.2};
+        zlchore::thread::Notifier to_update_listen_{false};
+        bool c_listen_on_{false};
+        zldsp::filter::FilterParameters c_listen_paras_{};
+        zldsp::filter::SVF<double, kFilterSize / 2> listen_filter_{};
+        // how much of the spot is in the output, from 0 to 1
+        zldsp::chore::SmoothedValue<double, zldsp::chore::kFixLin> listen_mix_{0.0};
+        StereoBuffer listen_buffer_{};
         // static gain compensation
         zlchore::thread::Notifier to_update_output_{false};
         std::atomic<bool> sgc_on_{false};
@@ -734,6 +787,10 @@ namespace zlp {
 
         template <bool force>
         void updateSoloFilter(zldsp::filter::FilterParameters paras);
+
+        bool prepareListen(bool listen_on);
+
+        void processListen(std::span<double*> main_pointers, size_t num_samples);
 
         void updateSGC();
 

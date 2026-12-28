@@ -128,7 +128,8 @@ namespace zlp {
         }
     }
 
-    std::unique_ptr<Controller::FIREngine> Controller::createFIREngine(const size_t slot, const double sample_rate) {
+    std::unique_ptr<Controller::FIREngine> Controller::createFIREngine(const size_t slot, const double sample_rate,
+                                                                       const size_t max_num_samples) {
         std::unique_ptr<FIREngine> engine;
         switch (slot) {
         case 0:
@@ -146,7 +147,7 @@ namespace zlp {
         default:
             return nullptr;
         }
-        engine->prepare(sample_rate);
+        engine->prepare(sample_rate, max_num_samples);
         return engine;
     }
 
@@ -162,7 +163,7 @@ namespace zlp {
             ready_res_designers_.store(owned_res_designers_.get(), std::memory_order::release);
         }
         if (owned_fir_engines_[slot] == nullptr) {
-            owned_fir_engines_[slot] = createFIREngine(slot, prepared_sample_rate_);
+            owned_fir_engines_[slot] = createFIREngine(slot, prepared_sample_rate_, prepared_max_num_samples_);
             ready_fir_engines_[slot].store(owned_fir_engines_[slot].get(), std::memory_order::seq_cst);
             to_update_.signal();
         }
@@ -210,6 +211,7 @@ namespace zlp {
         parallel_scratch_.prepare(max_num_samples);
         pre_main_buffer_.prepare(max_num_samples);
         solo_buffer_.prepare(max_num_samples);
+        listen_buffer_.prepare(max_num_samples);
 
         for (size_t i = 0; i < kBandNum; ++i) {
             updateFilterParameters(i);
@@ -247,6 +249,10 @@ namespace zlp {
         solo_gain_.prepare(sample_rate, max_num_samples, 0.5);
         updateSoloFilter<true>(c_solo_.side ? side_filter_paras_[c_solo_.idx] : filter_paras_[c_solo_.idx]);
 
+        listen_filter_.prepare(sample_rate, 2, max_num_samples);
+        listen_mix_.prepare(sample_rate, 0.02);
+        listen_mix_.setCurrentAndTarget(0.0);
+
         loudness_matcher_.prepare(sample_rate, 2);
         sgc_gain_.prepare(sample_rate, max_num_samples, 0.5);
         output_gain_.prepare(sample_rate, max_num_samples, 0.5);
@@ -275,6 +281,7 @@ namespace zlp {
                 for (auto& owned : owned_fir_engines_) {
                     if (owned != nullptr) {
                         owned->fir.reset();
+                        owned->prepareDryDelay(sample_rate, max_num_samples);
                     }
                 }
             }
@@ -363,7 +370,7 @@ namespace zlp {
                 c_res_designers_ = next_designers;
                 if (c_active_fir_ != nullptr) {
                     // clear stale FIR history before activating
-                    c_active_fir_->fir.reset();
+                    c_active_fir_->reset();
                     to_update_correction_indices_ = true;
                     std::fill(res_update_flags_.begin(), res_update_flags_.end(), true);
                 }
@@ -394,6 +401,15 @@ namespace zlp {
         }
         if (to_update_solo_gain_.check()) {
             solo_gain_.setGainDecibels(solo_gain_db_.load(std::memory_order::relaxed));
+        }
+        if (to_update_listen_.check()) {
+            c_listen_on_ = listen_on_.load(std::memory_order::relaxed);
+            c_listen_paras_ = {
+                .filter_type = zldsp::filter::kBandPass, .order = 2,
+                .freq = listen_freq_.load(std::memory_order::relaxed), .gain = 0.0,
+                .q = listen_q_.load(std::memory_order::relaxed)
+            };
+            listen_filter_.updateParas(c_listen_paras_);
         }
     }
 
@@ -758,6 +774,12 @@ namespace zlp {
             zldsp::vector::copy(pre_main_buffer_.channels[0], main_pointers[0], num_samples);
             zldsp::vector::copy(pre_main_buffer_.channels[1], main_pointers[1], num_samples);
         }
+        // keep the untouched input for listening to a spot; a FIR needs its past, so that it can be heard at once
+        const bool is_listening = prepareListen(!bypass && c_listen_on_);
+        if (is_listening || c_active_fir_ != nullptr) {
+            zldsp::vector::copy(listen_buffer_.channels[0], main_pointers[0], num_samples);
+            zldsp::vector::copy(listen_buffer_.channels[1], main_pointers[1], num_samples);
+        }
         // ignore unavailable solo requests until the editor clears them
         const auto solo_on = c_solo_.on && c_filter_status_[c_solo_.idx] != kOff
             && (!c_solo_.side || c_dynamic_on_[c_solo_.idx]);
@@ -893,6 +915,10 @@ namespace zlp {
         if (c_active_fir_ != nullptr) {
             processCorrections(c_active_fir_->fir, main_pointers, num_samples,
                                bypass || c_match_bypass_on_ || solo_on);
+            c_active_fir_->dry_delay.process(listen_buffer_.channels, num_samples);
+        }
+        if (is_listening) {
+            processListen(main_pointers, num_samples);
         }
         // phase flip and output stereo process
         if constexpr (!bypass) {
@@ -1228,6 +1254,43 @@ namespace zlp {
             solo_filter_.forceUpdate(paras);
         } else {
             solo_filter_.updateParas(paras);
+        }
+    }
+
+    /**
+     * @return whether any of the spot is in the output of this block
+     */
+    bool Controller::prepareListen(const bool listen_on) {
+        const auto target = listen_on ? 1.0 : 0.0;
+        if (std::not_equal_to<double>{}(listen_mix_.getTarget(), target)) {
+            if (listen_on && !listen_mix_.isSmoothing()) {
+                // nothing was heard until now, so start from silence at the new spot
+                listen_filter_.forceUpdate(c_listen_paras_);
+                listen_filter_.reset();
+            }
+            listen_mix_.setTarget(target);
+        }
+        return listen_on || listen_mix_.isSmoothing();
+    }
+
+    void Controller::processListen(const std::span<double*> main_pointers, const size_t num_samples) {
+        auto& spot = listen_buffer_.channels;
+        listen_filter_.process(spot, num_samples);
+        size_t i = 0;
+        for (; i < num_samples && listen_mix_.isSmoothing(); ++i) {
+            const auto mix = listen_mix_.getNext();
+            if (!listen_mix_.isSmoothing()) {
+                break;
+            }
+            for (size_t chan = 0; chan < 2; ++chan) {
+                main_pointers[chan][i] += mix * (spot[chan][i] - main_pointers[chan][i]);
+            }
+        }
+        // after the fade there is only the one or only the other
+        if (listen_mix_.getCurrent() > 0.5) {
+            for (size_t chan = 0; chan < 2; ++chan) {
+                zldsp::vector::copy(main_pointers[chan] + i, spot[chan] + i, num_samples - i);
+            }
         }
     }
 
