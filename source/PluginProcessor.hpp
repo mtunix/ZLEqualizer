@@ -13,6 +13,7 @@
 
 #include "zlp/zlp.hpp"
 #include "state/state.hpp"
+#include "panel/sound_view/edit_history.hpp"
 #include "panel/sound_view/sound_memory.hpp"
 
 class PluginProcessor final : public juce::AudioProcessor {
@@ -81,6 +82,11 @@ public:
         return controller_;
     }
 
+    // undo and redo of the new interface; they outlive the editor, but are not saved
+    zlpanel::sound::EditHistory& getEditHistory() {
+        return edit_history_;
+    }
+
     double getAtomicSampleRate() const {
         return sample_rate_.load(std::memory_order::relaxed);
     }
@@ -112,6 +118,8 @@ private:
             return {main, use_aux ? (layout == kMain1Aux1 || layout == kMain2Aux1) : main};
         }
     };
+
+    zlpanel::sound::EditHistory edit_history_{parameters_};
 
     std::atomic<float> &ext_side_, &bypass_;
     std::atomic<ChannelLayout> channel_layout_{kMain2Aux2};

@@ -101,6 +101,12 @@ namespace zlpanel::sound {
         /** show Hold to hear as pressed, when the owner starts hearing with a key */
         void setHearing(bool hearing);
 
+        /** let go of Hold to hear, although the mouse or the key is still down */
+        void stopHearing() { hear_.release(); }
+
+        /** take a number that is being typed, before something else changes the band */
+        void finishTyping();
+
         // juce::Component
 
         void paint(juce::Graphics& g) override;
@@ -152,8 +158,6 @@ namespace zlpanel::sound {
         Row makeRow(Field field);
 
         void typeValue(Field field, const juce::String& text);
-
-        void finishTyping();
 
         void showValues();
 

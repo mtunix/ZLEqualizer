@@ -15,11 +15,13 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include "input_state.hpp"
 #include "sound_font.hpp"
 #include "sound_look.hpp"
 
 /**
- * the controls of the panel at the pointer: button, button to hold, slider, box for a number, menu
+ * the controls of the panel at the pointer: button, button to hold, slider, box for a number, menu; the top bar has
+ * the same buttons
  *
  * They know nothing about bands. A right click never changes anything, because the host's parameter menu opens there.
  */
@@ -109,6 +111,12 @@ namespace zlpanel::sound {
             }
         }
 
+        void mouseDrag(const juce::MouseEvent&) override {
+            if (held_by_ == By::kMouse && InputState::get().isAnotherButtonDown()) {
+                release();
+            }
+        }
+
         void mouseUp(const juce::MouseEvent&) override {
             if (held_by_ == By::kMouse) {
                 release();
@@ -125,7 +133,7 @@ namespace zlpanel::sound {
         }
 
         bool keyStateChanged(bool) override {
-            if (held_by_ == By::kKey && !key_.isCurrentlyDown()) {
+            if (held_by_ == By::kKey && !InputState::get().isKeyDown(key_)) {
                 release();
                 return true;
             }
@@ -173,9 +181,10 @@ namespace zlpanel::sound {
 
         /** in case the system never says that the mouse or the key went up */
         void timerCallback() override {
+            const auto& input = InputState::get();
             const auto still_down = held_by_ == By::kMouse
-                ? juce::ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown() : key_.isCurrentlyDown();
-            if (!still_down || !isShowing()) {
+                ? input.getMouseButtons().isLeftButtonDown() && !input.isAnotherButtonDown() : input.isKeyDown(key_);
+            if (!still_down || !isShowing() || isCurrentlyBlockedByAnotherModalComponent()) {
                 release();
             }
         }

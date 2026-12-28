@@ -10,8 +10,8 @@ Code facts were read from upstream commit `aa92a630` (after 1.4.2, on the way to
 | 0 | Own name and IDs, a test program, pictures of the editor from the command line | done with **placeholder** name, IDs and icon; built and tried on Linux only, not in a host yet |
 | 1 | The picture, drawn from the real parameters, with a stand-in for the sound | done on Linux with the snapshot tool; Figtree is missing, Inter stands in; not seen in a host yet |
 | 2 | The live sound | built and tested on noise and the mock's loop; **open: the owner's judgement on real music in a host** |
-| 3 | Dragging, the panel at the pointer, undo | not started |
-| 4 | Listening, and "only when too loud" | not started |
+| 3 | Dragging, the panel at the pointer, undo | built and tested on Linux, with the editor in a window; the new interface is on by default. **Open: trying every gesture in a host** |
+| 4 | Listening, and "only when too loud" | built and tested on Linux. **Open: the owner's judgement by ear**; hearing a band switches without a fade, see phase 4 |
 | 5 | Everything the mock leaves out | needs a mock first |
 | 6 | Speed, hosts, release | not started |
 
@@ -80,7 +80,12 @@ The first five hold no JUCE components, so the test program can check them direc
 | `sound_model.*` | Worker thread: spectrum, usual level, band responses → one `SoundFrame` in a `TriBuffer` |
 | `sound_view.*` | Paints a `SoundFrame` and says what is where; takes no mouse events itself |
 | `band_panel.*` | The panel at the pointer |
+| `panel_controls.hpp` | Buttons, sliders, numbers and the menu, for the panel and the top bar |
 | `top_bar.*`, `sound_look.*` | Top bar; colours, sizes, font |
+| `sound_gestures.*` | What the mouse means: every row of the gesture table. Holds no JUCE events and no clock, so tests run it in simulated time |
+| `sound_keys.hpp`, `dot_focus.hpp` | Which key does what; the dots for the keyboard and screen readers |
+| `listening.*` | The only place that turns hearing a band or a spot on and off |
+| `input_state.hpp` | The buttons, keys and time right now, whatever events arrived; tests and the snapshot tool replace it |
 | `new_main_panel.*` | Puts them together, with the same calls `PluginEditor` makes on `MainPanel` (`startThreads`, `stopThreads`, `repaintCallBack`) |
 
 `SoundFrame` holds, for 520 columns: before, after and now, the gain shown, and each band's share; plus state, frequency,
@@ -98,8 +103,8 @@ dots and for the band under a point, and sets a `ViewState` (selected and lit ba
 phase 3. With it off, the old interface still works, to compare against. Phase 6 removes the option and the old panels.
 
 **Upstream files we edit:** `PluginEditor.*`, `CMakeLists.txt`, the names, folders and logo in phase 0,
-`accessible_layer.*` (EQ Match is optional), one member in `PluginProcessor.hpp` (the memory of the usual level), and
-`controller.*` in phase 4. Nothing else before phase 6.
+`accessible_layer.*` (EQ Match is optional), two members in `PluginProcessor.hpp` (the memory of the usual level, and the undo
+history, so that both outlive the editor), and `controller.*` in phase 4. Nothing else before phase 6.
 
 ## From the mock to the parameters
 
@@ -211,6 +216,11 @@ the measurement does not; elsewhere it is below 1 dB.
 - Hit testing, tag, drag, push and pull, double-click, wheel, arrow keys; `band_panel`; `edit_history`; top bar.
 - The panel is a child of the view, not a window: hosts handle extra windows badly.
 - Shortcuts only work when the host passes keys on. Everything must have a button or a gesture too.
+- `EDITOR_WANTS_KEYBOARD_FOCUS` is on for the new interface on macOS and Windows (not tried there), and off on Linux. There, JUCE gives
+  the editor either all keys, also Space, or none, except while a number is typed. Passing on only the keys we do not use
+  needs a change in JUCE's `juce_EmbeddedKeyboardRouting_linux.h`. The Standalone has all keys everywhere.
+- While a button is down, JUCE neither sends a click for a second one nor names it in the drag event. Ask `InputState`.
+- JUCE cannot say whether the system asks for reduced motion, so nothing calls `BandPanel::setReducedMotion` yet.
 - Keep the host's right-click parameter menu (`PluginEditor` finds parameters by component ID), including on the panel's sliders.
 
 **Tests**: panel placement at the four corners and edges, always inside, Delete within 40 px; typed numbers; one undo step per gesture;
@@ -222,7 +232,9 @@ undo restores exact values; automation makes no step; dragging sends one begin a
 - Holding on a band: `setSoloWholeIdx`. Holding on empty sound needs the engine addition: `Controller::setListenSpot(freq, q)` and
   `clearListenSpot()`, atomics plus a `Notifier` like the solo's, read in `prepareStatus`; `solo_filter_` runs as a band pass with Q 2.2
   on the stereo input, without needing a band. It fades in and out over about 20 ms.
-- **Listening must always end**: mouse up, lost mouse capture, lost focus, hidden or closed editor, deleted band. It is never saved.
+- **Listening must always end**: mouse up, lost mouse capture, lost focus, hidden or closed editor, deleted band, undo, Original, a
+  second mouse button, a modal menu. It is never saved. While something is held, a timer asks every 16 ms whether it still is.
+- `setSoloWholeIdx` switches the sound at once, as upstream does; only the spot fades. Whether that clicks must be judged by ear.
 - The dynamic mapping above, "waiting" and "now −7.5 dB" from `getCurrentGain`, extra rows.
 
 **Tests**: switching dynamic on and off returns the same `gain`; opening the panel on an old session changes no parameter; output is
@@ -263,13 +275,13 @@ cmake -S . -B Builds -G Ninja -DCMAKE_BUILD_TYPE=Release -DZL_HWY_STATIC_TARGET=
 cmake --build Builds
 ```
 
-Our own options, all off by default:
+Our own options:
 
-| Option | Builds |
-|---|---|
-| `ZL_NEW_INTERFACE` | The new interface in place of the old one |
-| `ZL_BUILD_TESTS` | `tests/UntitledEQ_Tests`, also run by `ctest --test-dir Builds` |
-| `ZL_BUILD_TOOLS` | `tools/snapshot/UntitledEQ_Snapshot` |
+| Option | Default | Builds |
+|---|---|---|
+| `ZL_NEW_INTERFACE` | on | The new interface in place of the old one |
+| `ZL_BUILD_TESTS` | off | `tests/UntitledEQ_Tests`, also run by `ctest --test-dir Builds` |
+| `ZL_BUILD_TOOLS` | off | `tools/snapshot/UntitledEQ_Snapshot` |
 
 Turning one on or off in the same folder is fine, but `ZL_NEW_INTERFACE` compiles nearly everything again.
 Each program is linked with link-time optimisation, which needs memory. With little of it, link one at a time:
@@ -277,6 +289,8 @@ Each program is linked with link-time optimisation, which needs memory. With lit
 
 **Tests.** Add a `tests/test_*.cpp` with a `juce::UnitTest` and one static instance; CMake finds it. Both programs link the
 plugin's own library, so a test can build a `PluginProcessor`. Neither touches the user's settings folder.
+`tests/editor_rig.hpp` opens the real editor and uses it with mouse and keys in simulated time; it needs a display, and without
+one those tests only say so. `sound_gestures` tests need none.
 
 ```bash
 Builds/tests/UntitledEQ_Tests                # all, or name categories; --list shows them
@@ -284,11 +298,12 @@ Builds/tests/UntitledEQ_Tests                # all, or name categories; --list s
 
 **Pictures.** The editor only runs while visible, so without a display use a virtual one. All options are at the top of
 `tools/snapshot/main.cpp`; the scenarios are `none`, `start`, `seven`, `eight` and
-`original`. `--pause 1` takes the picture after the sound has stopped, `--show` as if the pointer was somewhere, and `--measure`
+`original`. `--pause 1` takes the picture after the sound has stopped, `--do` uses the mouse and the keys first, and `--measure`
 prints the time for painting and for the worker instead.
 
 ```bash
 xvfb-run -a Builds/tools/snapshot/UntitledEQ_Snapshot --scenario start --seconds 4 --size 1280x800 start.png
+xvfb-run -a Builds/tools/snapshot/UntitledEQ_Snapshot --pause 1 --do "click @1; wait 0.5" panel.png
 ```
 
 `ZL_HWY_STATIC_TARGET` is required; use `NEON` on ARM. `ZL_JUCE_COPY_PLUGIN=FALSE` keeps test builds out of the plugin folders.

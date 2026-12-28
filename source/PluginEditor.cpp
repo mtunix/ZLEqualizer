@@ -49,7 +49,10 @@ PluginEditor::PluginEditor(PluginProcessor& p) :
     // add the main panel (visual-only; native accessibility is served by accessible_layer_)
     addAndMakeVisible(accessible_layer_);
     main_panel_.setAccessible(false);
+#if !defined(ZL_NEW_INTERFACE) || !ZL_NEW_INTERFACE
+    // the new interface has keys of its own
     main_panel_.setWantsKeyboardFocus(false);
+#endif
     main_panel_.setFocusContainerType(FocusContainerType::keyboardFocusContainer);
     addAndMakeVisible(main_panel_);
     addAndMakeVisible(accessible_overlay_host_);

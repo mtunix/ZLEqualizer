@@ -22,11 +22,24 @@
 //                        silence:  nothing
 //                        a path:   a WAV or AIFF file, repeated
 //     --pause 1          how long to wait after the sound before the picture is taken
-//     --show band        for the new interface, as if the pointer was there:
-//                        band:      over the third band
-//                        panel:     the panel of the second band is open (only its place, which stays empty)
-//                        listening: holding still at 240 Hz
+//     --do "..."         use the mouse and the keys before the picture is taken, see below
 //     --measure          take no picture, but print how long painting and the worker need
+//
+// The actions of --do are separated by semicolons and happen after the seconds and the pause. Without a pause the sound
+// goes on. What is still held at the end is held in the picture.
+//
+//     move P             put the pointer there; the way takes a fifth of a second, as everything with the pointer
+//     down P, drag P, up press the left button, move with it, let go
+//     click P, double P  press and let go, once or twice
+//     wheel -0.2         turn the wheel, .2 is a notch away from you
+//     key o              press a key and let go; "hold s" only presses it. "ctrl + z" and "delete" work too
+//     wait 0.5           seconds
+//
+// P is a place: "640,300" in a window of 1280x800, whatever the size is; "@1" for the dot of band 1, counted from 0;
+// "@1+10,-40" for a place beside it; or "[Undo]" for the button with this text. For example, screenshots 07 and 10:
+//
+//     --pause 1 --do "down 1150,437; drag 1150,357"
+//     --do "down 250,300; wait 0.5"
 //
 // The editor only runs while it is visible, so a display is needed. Without one, use a virtual one:
 //
@@ -36,6 +49,8 @@
 // starts from the defaults. The sound is the same on every run, but animations follow the clock, so two pictures
 // can differ by a frame.
 
+#include <algorithm>
+#include <functional>
 #include <iostream>
 #include <numeric>
 #include <optional>
@@ -44,6 +59,7 @@
 
 #include "PluginProcessor.hpp"
 #include "panel/helper/juce_parameter_value.hpp"
+#include "panel/sound_view/input_state.hpp"
 #include "panel/sound_view/sound_view.hpp"
 
 #include "../../tests/temporary_user_folder.hpp"
@@ -54,7 +70,7 @@ namespace {
         int width{1280}, height{800};
         double seconds{4.}, pause{0.};
         bool measure{false};
-        juce::String scenario{"start"}, sound{"loop"}, show;
+        juce::String scenario{"start"}, sound{"loop"}, actions;
         juce::File output;
     };
 
@@ -95,8 +111,8 @@ namespace {
                 options.seconds = value.getDoubleValue();
             } else if (arg == "--pause") {
                 options.pause = value.getDoubleValue();
-            } else if (arg == "--show") {
-                options.show = value;
+            } else if (arg == "--do") {
+                options.actions = value;
             } else if (arg == "--scenario") {
                 options.scenario = value;
             } else if (arg == "--sound") {
@@ -112,10 +128,6 @@ namespace {
         }
         if (!juce::StringArray{"none", "start", "seven", "eight", "original"}.contains(options.scenario)) {
             std::cerr << "Unknown scenario " << options.scenario << std::endl;
-            return {};
-        }
-        if (!juce::StringArray{"", "band", "panel", "listening"}.contains(options.show)) {
-            std::cerr << "Unknown thing to show " << options.show << std::endl;
             return {};
         }
         if (options.width <= 0 || options.height <= 0 || options.seconds <= 0.) {
@@ -217,14 +229,207 @@ namespace {
         }
     }
 
+    template <typename T>
+    T* find(juce::Component& parent, const std::function<bool(T&)>& condition = {}) {
+        for (auto* child : parent.getChildren()) {
+            if (auto* c = dynamic_cast<T*>(child); c != nullptr && (!condition || condition(*c))) {
+                return c;
+            }
+            if (auto* c = find<T>(*child, condition)) {
+                return c;
+            }
+        }
+        return nullptr;
+    }
+
+    /** does what --do says, one small piece at a time; the events arrive where those of the system do */
+    class Script {
+    public:
+        Script(juce::AudioProcessorEditor& editor, const juce::String& actions) :
+            editor_(editor) {
+            actions_.addTokens(actions, ";", {});
+            actions_.trim();
+            actions_.removeEmptyStrings();
+            // the pointer of the system may be over the window, wherever that is
+            pieces_.push_back([this] { send({-100.f, -100.f}, false); });
+        }
+
+        /**
+         * go on; call this often
+         * @return false if everything is done
+         */
+        bool run(const double seconds) {
+            while (seconds >= wait_until_) {
+                if (!pieces_.empty()) {
+                    const auto piece = pieces_.front();
+                    pieces_.erase(pieces_.begin());
+                    piece();
+                    wait_until_ = seconds + kPieceSeconds;
+                } else if (next_ < actions_.size()) {
+                    const auto action = actions_[next_++];
+                    if (!start(action, seconds)) {
+                        std::cerr << "Cannot do \"" << action << "\"" << std::endl;
+                        failed_ = true;
+                        next_ = actions_.size();
+                    }
+                } else {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        [[nodiscard]] bool hasFailed() const { return failed_; }
+
+    private:
+        static constexpr double kPieceSeconds = .02;
+        static constexpr int kPieces = 10;
+
+        /** the system knows nothing of these buttons and keys */
+        class Input final : public zlpanel::sound::InputState {
+        public:
+            juce::ModifierKeys buttons;
+            std::vector<int> keys;
+
+            juce::ModifierKeys getMouseButtons() const override { return buttons; }
+
+            bool isKeyDown(const juce::KeyPress& key) const override {
+                return std::ranges::find(keys, key.getKeyCode()) != keys.end();
+            }
+        };
+
+        juce::AudioProcessorEditor& editor_;
+        juce::StringArray actions_;
+        int next_{0};
+        bool failed_{false};
+        std::vector<std::function<void()>> pieces_;
+        double wait_until_{0.};
+        juce::Point<float> pointer_;
+        Input input_;
+        zlpanel::sound::InputState::ScopedReplacement replacement_{input_};
+
+        bool start(const juce::String& action, const double seconds) {
+            const auto name = action.upToFirstOccurrenceOf(" ", false, false);
+            const auto rest = action.fromFirstOccurrenceOf(" ", false, false).trim();
+            if (name == "wait") {
+                wait_until_ = seconds + rest.getDoubleValue();
+                return true;
+            }
+            if (name == "up") {
+                pieces_.push_back([this] { send(pointer_, false); });
+                return true;
+            }
+            if (name == "wheel") {
+                pieces_.push_back([this, distance = rest.getFloatValue()] {
+                    juce::MouseWheelDetails wheel{};
+                    wheel.deltaY = distance;
+                    editor_.getPeer()->handleMouseWheel(juce::MouseInputSource::InputSourceType::mouse, pointer_,
+                                                        juce::Time::currentTimeMillis(), wheel);
+                });
+                return true;
+            }
+            if (name == "key" || name == "hold") {
+                // Ctrl is Cmd on a Mac, and the letters need their text
+                auto key = juce::KeyPress::createFromDescription(rest);
+                if (rest.length() == 1) {
+                    key = juce::KeyPress(rest[0], juce::ModifierKeys(), rest[0]);
+                }
+                if (!key.isValid()) {
+                    return false;
+                }
+                pieces_.push_back([this, key, release = name == "key"] { press(key, release); });
+                return true;
+            }
+            const auto place = findPlace(rest);
+            if (!place) {
+                return false;
+            }
+            if (name == "drag") {
+                go(*place, true);
+                return true;
+            }
+            go(*place, false);
+            for (int i = 0; i < (name == "down" || name == "click" ? 1 : name == "double" ? 2 : 0); ++i) {
+                pieces_.push_back([this] { send(pointer_, true); });
+                if (name != "down") {
+                    pieces_.push_back([this] { send(pointer_, false); });
+                }
+            }
+            return name == "move" || name == "down" || name == "click" || name == "double";
+        }
+
+        void go(const juce::Point<float> to, const bool pressed) {
+            for (int i = 1; i <= kPieces; ++i) {
+                pieces_.push_back([this, to, i, pressed] {
+                    // the same share of what is left makes equal steps
+                    send(pointer_ + (to - pointer_) / static_cast<float>(kPieces + 1 - i), pressed);
+                });
+            }
+        }
+
+        std::optional<juce::Point<float>> findPlace(const juce::String& text) {
+            const auto x_unit = static_cast<float>(editor_.getWidth()) / 1280.f;
+            const auto y_unit = static_cast<float>(editor_.getHeight()) / 800.f;
+            const auto read = [&](const juce::String& numbers) {
+                return juce::Point(numbers.upToFirstOccurrenceOf(",", false, false).getFloatValue() * x_unit,
+                                   numbers.fromFirstOccurrenceOf(",", false, false).getFloatValue() * y_unit);
+            };
+            if (text.startsWithChar('[')) {
+                const auto label = text.substring(1).upToFirstOccurrenceOf("]", false, false);
+                auto* button = find<juce::Button>(editor_, [&](const juce::Button& b) {
+                    return b.getButtonText() == label;
+                });
+                return button == nullptr ? std::nullopt
+                    : std::optional(editor_.getLocalArea(button, button->getLocalBounds()).getCentre().toFloat());
+            }
+            if (text.startsWithChar('@')) {
+                const auto* view = find<zlpanel::sound::SoundView>(editor_);
+                const auto band = static_cast<size_t>(std::max(text.substring(1).getIntValue(), 0));
+                if (view == nullptr || band >= view->getDots().size() || !view->getDots()[band].exists) {
+                    return std::nullopt;
+                }
+                const auto offset = text.containsChar('+') ? read(text.fromFirstOccurrenceOf("+", false, false))
+                    : juce::Point<float>();
+                return juce::Point(view->getDots()[band].x, view->getDots()[band].y) + offset;
+            }
+            return text.containsChar(',') ? std::optional(read(text)) : std::nullopt;
+        }
+
+        void send(const juce::Point<float> place, const bool pressed) {
+            pointer_ = place;
+            input_.buttons = juce::ModifierKeys(pressed ? juce::ModifierKeys::leftButtonModifier : 0);
+            editor_.getPeer()->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, place, input_.buttons,
+                                                0.f, 0.f, juce::Time::currentTimeMillis());
+        }
+
+        void press(const juce::KeyPress& key, const bool release) {
+            input_.keys.push_back(key.getKeyCode());
+            auto* target = juce::Component::getCurrentlyFocusedComponent();
+            if (target == nullptr) {
+                // without a window manager the window may not get the keyboard
+                target = find<juce::Component>(editor_, [](const juce::Component& c) {
+                    return c.getWantsKeyboardFocus();
+                });
+            }
+            for (auto* c = target; c != nullptr && !c->keyPressed(key); c = c->getParentComponent()) {
+            }
+            if (release) {
+                input_.keys.pop_back();
+            }
+        }
+
+        JUCE_DECLARE_NON_COPYABLE(Script)
+    };
+
     /**
-     * plays the sound through the processor in real time while the message loop runs, then ends the loop
+     * plays the sound through the processor in real time while the message loop runs, lets the script run, and ends the
+     * loop
      */
     class Player final : private juce::Timer {
     public:
-        Player(PluginProcessor& processor, const Sound& sound, const double seconds, const double pause) :
-            processor_(processor), sound_(sound), pause_(pause),
-            samples_to_play_(static_cast<juce::int64>(seconds * sound.sample_rate)),
+        Player(PluginProcessor& processor, const Sound& sound, const Options& options, Script& script) :
+            processor_(processor), sound_(sound), script_(script), pause_(options.pause),
+            samples_to_play_(static_cast<juce::int64>(options.seconds * sound.sample_rate)),
             block_(processor.getTotalNumInputChannels(), kBlockSize) {
         }
 
@@ -239,6 +444,7 @@ namespace {
 
         PluginProcessor& processor_;
         const Sound& sound_;
+        Script& script_;
         const double pause_;
         const juce::int64 samples_to_play_;
         juce::AudioBuffer<float> block_;
@@ -248,11 +454,15 @@ namespace {
 
         void timerCallback() override {
             const auto seconds = (juce::Time::getMillisecondCounterHiRes() - start_) * .001;
-            const auto due = juce::jmin(samples_to_play_, static_cast<juce::int64>(seconds * sound_.sample_rate));
+            auto due = static_cast<juce::int64>(seconds * sound_.sample_rate);
+            if (pause_ > 0.) {
+                due = juce::jmin(samples_to_play_, due);
+            }
             while (played_ + kBlockSize <= due) {
                 playBlock();
             }
-            if (due >= samples_to_play_ && seconds >= static_cast<double>(due) / sound_.sample_rate + pause_) {
+            if (seconds >= static_cast<double>(samples_to_play_) / sound_.sample_rate + pause_
+                && !script_.run(seconds)) {
                 stopTimer();
                 juce::MessageManager::getInstance()->stopDispatchLoop();
             }
@@ -271,41 +481,6 @@ namespace {
             played_ += kBlockSize;
         }
     };
-
-    zlpanel::sound::SoundView* findSoundView(juce::Component& parent) {
-        for (auto* child : parent.getChildren()) {
-            if (auto* view = dynamic_cast<zlpanel::sound::SoundView*>(child)) {
-                return view;
-            }
-            if (auto* view = findSoundView(*child)) {
-                return view;
-            }
-        }
-        return nullptr;
-    }
-
-    void showState(zlpanel::sound::SoundView& view, const juce::String& show) {
-        const auto unit = view.getScale().getUnit();
-        const auto& frame = view.getFrame();
-        zlpanel::sound::ViewState state;
-        if (show == "band") {
-            const auto& dot = view.getDots()[2];
-            state.lit = 2;
-            state.pointer = {dot.x + 34.f * unit, dot.y + 23.f * unit};
-            state.tag = zlpanel::sound::getBandTag(zlpanel::sound::getBandText(frame.bands[2]));
-        } else if (show == "panel") {
-            const auto& dot = view.getDots()[1];
-            state.selected = state.lit = 1;
-            state.covered = {dot.x + 24.f * unit, dot.y - 28.f * unit, 316.f * unit, 226.f * unit};
-        } else if (show == "listening") {
-            state.listening = 240.;
-            state.pointer = {view.getScale().freqToX(240.), 560.f * unit};
-            state.tag = zlpanel::sound::getListenTag(240.);
-            state.tag_light = true;
-            state.show_help = false;
-        }
-        view.setState(state);
-    }
 
     /** play through a model and a view of their own, without a window, and look at the clock */
     void measure(PluginProcessor& processor, const Sound& sound, const Options& options) {
@@ -401,9 +576,10 @@ int main(const int argc, char* argv[]) {
             std::cerr << "The editor chose " << editor->getWidth() << "x" << editor->getHeight() << std::endl;
         }
 
-        Player(processor, *sound, options->seconds, options->pause).run();
-        if (auto* view = findSoundView(*editor); view != nullptr && options->show.isNotEmpty()) {
-            showState(*view, options->show);
+        Script script(*editor, options->actions);
+        Player(processor, *sound, *options, script).run();
+        if (script.hasFailed()) {
+            return 1;
         }
         written = writePicture(editor->createComponentSnapshot(editor->getLocalBounds()), options->output);
     }

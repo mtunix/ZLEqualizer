@@ -85,7 +85,14 @@ change is at least 8 px tall) belongs to the band with the largest share there. 
 | Hold still | After 380 ms: hear only that band's range | After 280 ms: hear only that spot; moving sideways sweeps it |
 | Wheel, panel open | Width | Width |
 
-Letting go after a drag opens the panel there. Letting go after listening returns to the full sound at once.
+Letting go after a drag opens the panel there. Letting go after listening returns to the full sound at once; after hearing
+a band, its panel opens too, as after a click.
+
+- The band moves relative to where it was taken, so it does not jump to the pointer. Low and high shelves move twice as far in
+  gain, because at the dot the line rises only half of it.
+- While hearing a band, 4 px drag it. While hearing a spot, one can wander up to 16 px up or down; further than that ends
+  listening and makes a band, whose gain counts from where the mouse went down.
+- The band that was used last stays chosen for the keys after its panel has closed.
 
 Keys: Space play (mock only), O original, N new band, B band on/off, D only when too loud, 1–5 shape,
 S hold to hear, Delete, Esc, Ctrl+Z / Ctrl+Y. Dots take focus: arrows change gain by 0.5 dB and frequency by 1/24 octave.
@@ -94,7 +101,8 @@ S hold to hear, Delete, Esc, Ctrl+Z / Ctrl+Y. Dots take focus: arrows change gai
 
 316 px wide, 226 high, 326 with the dynamic rows. Opens 24 px beside the pointer. If it does not fit it flips
 left or up, **and its rows flip too**, so Delete is always the control nearest the pointer (about 35 px).
-It closes when the pointer is more than 150 px away, on Esc, and on a click elsewhere. It fades in over 140 ms,
+It closes when the pointer is more than 150 px away, on Esc, and on a click elsewhere. A slider that is held, a number being typed
+or the open Shape menu keeps it open. It fades in over 140 ms,
 or at once when the system asks for reduced motion.
 
 From the pointer outwards:
@@ -110,6 +118,12 @@ Each drag, typed value or click is one undo step.
 ## Where the plugin differs from the mock
 
 - **No Play button.** The host plays. "Playing" means sound is arriving.
+- **Space belongs to the host**, and so does every key that is not in the list above. While a number is typed, letters are
+  letters. Linux hosts keep all keys, except while a number is typed; see PLAN.md.
+- A panel opened by Add band waits until the pointer has been near it once. In the mock it closes at the first move, because the
+  button is more than 150 px away.
+- After a band is deleted none is chosen, so pressing Delete again does not delete another.
+- Nothing can be heard alone while Original is on.
 - **24 bands**, not 8. Colours repeat after eight.
 - The mock knows its whole loop in advance. The plugin has to learn the usual level as sound arrives; see PLAN.md.
 - The mock's filters are 12 dB per octave. The engine offers 6 to 96.

@@ -42,7 +42,7 @@ Once you have set up the environment, you can get the code of this fork, populat
 - If there are multiple compilers on your OS, you may need to pass extra flags to maker sure that cmake uses `LLVM/Clang`.
   - On Linux, you may pass `-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++`.
   - On Windows, you may pass `-DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl`.
-- `ZL_NEW_INTERFACE=ON` for the new interface, default off.
+- `ZL_NEW_INTERFACE=OFF` for the old interface; the new one is the default.
 
 ```console
 git clone -b new-interface <address of this repository>

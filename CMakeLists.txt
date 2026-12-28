@@ -59,15 +59,18 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
 elseif (NOT DEFINED ZL_ACCESSIBILITY)
     set(ZL_ACCESSIBILITY OFF)
 endif ()
-if (ZL_ACCESSIBILITY)
+
+option(ZL_NEW_INTERFACE "Show the new interface instead of the old one" ON)
+message(STATUS "New interface is ${ZL_NEW_INTERFACE}")
+
+# The new interface has keys. On Linux this would take all of them away from the host, also Space.
+if (ZL_ACCESSIBILITY OR (ZL_NEW_INTERFACE AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux"))
     set(ZL_EDITOR_WANTS_KEYBOARD_FOCUS TRUE)
 else ()
     set(ZL_EDITOR_WANTS_KEYBOARD_FOCUS FALSE)
 endif ()
 message(STATUS "Accessibility support is ${ZL_ACCESSIBILITY}")
 
-option(ZL_NEW_INTERFACE "Show the new interface instead of the old one" OFF)
-message(STATUS "New interface is ${ZL_NEW_INTERFACE}")
 option(ZL_BUILD_TESTS "Build the test program" OFF)
 option(ZL_BUILD_TOOLS "Build the programs in tools/" OFF)
 
