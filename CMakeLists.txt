@@ -63,6 +63,8 @@ else ()
 endif ()
 message(STATUS "Accessibility support is ${ZL_ACCESSIBILITY}")
 
+option(ZL_BUILD_TESTS "Build the sound tests" OFF)
+
 if (NOT DEFINED ZL_EQ_BAND_NUM)
     message(STATUS "Compiling with default band number: 24")
     add_definitions(-DZL_EQ_BAND_NUM=24)
@@ -274,6 +276,11 @@ target_link_options(SharedCode INTERFACE ${ZL_HWY_ARCH_FLAGS})
 
 # Link our SharedCode target
 target_link_libraries("${PROJECT_NAME}" PRIVATE SharedCode)
+
+if (ZL_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif ()
 
 # Pass some config to GA (like our PRODUCT_NAME)
 include(GitHubENV)
