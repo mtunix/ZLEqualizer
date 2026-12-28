@@ -20,14 +20,6 @@ namespace zlp {
         const double kMinAutoPower = std::pow(10.0, kMinAutoDB * 0.1);
         constexpr double kMinRelativePower = 1e-12; // -120 dB
 
-        double getBlockPower(const std::span<double*> channels, const size_t num_samples) {
-            double power = 0.0;
-            for (const auto* channel : channels) {
-                power += zldsp::vector::sum_sqr(channel, num_samples) / static_cast<double>(num_samples);
-            }
-            return power;
-        }
-
         template <FilterStereo stereo>
         HWY_INLINE void processOutputMS(double* HWY_RESTRICT left, double* HWY_RESTRICT right,
                                         const size_t num_samples, const double gain) {
@@ -241,6 +233,12 @@ namespace zlp {
         }
 
         relative_powers_.fill(0.0);
+        level_windows_.fill({});
+        short_window_samples_ = size_t{1} << getScaledOrder(sample_rate, 6);
+        long_window_samples_ = short_window_samples_ * 8;
+        window_pos_ = 0;
+        agc_pre_window_ = {};
+        agc_post_window_ = {};
         auto_window_samples_ = std::max(size_t{1}, static_cast<size_t>(std::round(0.020 * sample_rate)));
         const auto window_seconds = static_cast<double>(auto_window_samples_) / sample_rate;
         const auto decay = std::pow(0.9, window_seconds);
@@ -744,6 +742,7 @@ namespace zlp {
         side_filters_[i].reset();
         dynamic_side_handlers_[i].reset();
         relative_powers_[i] = 0.0;
+        level_windows_[i] = {};
         dynamic_parameters_[i].reset_auto_threshold.signal();
     }
 
@@ -769,6 +768,9 @@ namespace zlp {
                 const auto automatic = params.automatic.load(std::memory_order::relaxed);
                 if (!relative) {
                     relative_powers_[i] = 0.0;
+                }
+                if (relative != c_dynamic_th_relative_[i] || automatic != c_dynamic_th_auto_[i]) {
+                    level_windows_[i] = {};
                 }
                 auto& handler = dynamic_side_handlers_[i];
                 if (!automatic) {
@@ -836,6 +838,8 @@ namespace zlp {
         if (c_agc_on_ != agc_on) {
             c_agc_on_ = agc_on;
             agc_peak_ = 0.0;
+            agc_pre_window_ = {};
+            agc_post_window_ = {};
             updateOutputGain();
         }
         c_phase_flip_on_ = phase_flip_on_.load(std::memory_order_relaxed);
@@ -855,6 +859,12 @@ namespace zlp {
         }
     }
 
+    bool Controller::needsFixedWindows() const {
+        return c_agc_on_ || std::ranges::any_of(not_off_total_, [&](const size_t i) {
+            return c_dynamic_on_[i] && (c_dynamic_th_auto_[i] || c_dynamic_th_relative_[i]);
+        });
+    }
+
     template <bool bypass>
     void Controller::process(std::array<double*, 2> main_pointers, std::array<double*, 2> side_pointers,
                              const size_t num_samples) {
@@ -870,6 +880,22 @@ namespace zlp {
         if (c_active_fir_ != nullptr) {
             prepareCorrection(num_samples);
         }
+        const bool fixed_windows = needsFixedWindows();
+        for (size_t start = 0; start < num_samples;) {
+            // end segments with a window, so that level-dependent values don't depend on the host block size
+            const auto remaining = num_samples - start;
+            const auto count = fixed_windows
+                ? std::min(remaining, short_window_samples_ - window_pos_ % short_window_samples_) : remaining;
+            processSegment<bypass>({main_pointers[0] + start, main_pointers[1] + start},
+                                   {side_pointers[0] + start, side_pointers[1] + start}, count);
+            window_pos_ = (window_pos_ + count) % long_window_samples_;
+            start += count;
+        }
+    }
+
+    template <bool bypass>
+    void Controller::processSegment(std::array<double*, 2> main_pointers, std::array<double*, 2> side_pointers,
+                                    const size_t num_samples) {
         if (c_delay_on_) {
             delay_.process(main_pointers, num_samples);
         }
@@ -905,11 +931,7 @@ namespace zlp {
             loudness_matcher_.processPre(main_pointers, num_samples);
         }
         if (c_agc_on_) {
-            pre_square_sum_ = 0.0;
-            for (size_t chan = 0; chan < 2; chan++) {
-                pre_square_sum_ += zldsp::vector::sum_sqr(main_pointers[chan], num_samples);
-            }
-            pre_square_sum_ /= static_cast<double>(num_samples);
+            agc_pre_window_.add(main_pointers, num_samples);
             updateAGCCeiling(main_pointers, num_samples);
         }
         // keep the L/R input for the analyzer and reuse M/S across bands and passes
@@ -950,22 +972,13 @@ namespace zlp {
             loudness_matcher_.processPost(main_pointers, num_samples);
         }
         if (c_agc_on_) {
-            double post_square_sum{0.0};
-            for (size_t chan = 0; chan < 2; chan++) {
-                post_square_sum += zldsp::vector::sum_sqr(main_pointers[chan], num_samples);
-            }
-            post_square_sum /= static_cast<double>(num_samples);
-
-            constexpr double kMinAGCPower = 1e-12;
-            if (std::isfinite(pre_square_sum_) && std::isfinite(post_square_sum)
-                && pre_square_sum_ >= kMinAGCPower && post_square_sum >= kMinAGCPower) {
-                c_agc_gain_linear_ = std::clamp(
-                    std::sqrt(pre_square_sum_) / std::sqrt(post_square_sum), 1e-3, 1e3);
-                updateOutputGain();
-            }
+            agc_post_window_.add(main_pointers, num_samples);
         }
 
         output_gain_.process(main_pointers, num_samples);
+        if (c_agc_on_ && isLongWindowEnd(num_samples)) {
+            updateAGC();
+        }
 
         if (c_agc_on_) {
             clipToAGCCeiling(main_pointers, num_samples);
@@ -1182,17 +1195,23 @@ namespace zlp {
         }
     }
 
-    double Controller::updateRelativeLevel(const size_t i, const double block_power, const size_t num_samples) {
+    double Controller::updateRelativeLevel(const size_t i, const double window_power, const size_t num_samples) {
         constexpr double kTimeSeconds = 0.1;
-        const auto input = std::isfinite(block_power) ? block_power : 0.0;
+        const auto input = std::isfinite(window_power) ? window_power : 0.0;
         auto& power = relative_powers_[i];
-        // start from the first valid block after reset or silence
+        // start from the first valid window after reset or silence
         const auto floor = c_dynamic_th_auto_[i] ? kMinAutoPower : kMinRelativePower;
-        const auto previous = power > floor ? power : input;
-        const auto decay = std::exp(-static_cast<double>(num_samples) / (kTimeSeconds * sample_rate_));
-        power = previous * decay + input * (1.0 - decay);
-        // use the midpoint for this block and keep the end power for the next one
-        return zldsp::chore::squareGainToDecibels(std::max(0.5 * (previous + power), kMinRelativePower));
+        auto& samples = relative_samples_[i];
+        if (power <= floor) {
+            power = 0.0;
+            samples = 0;
+        }
+        samples += num_samples;
+        // a single window is too short to be a reference, so average equally until enough windows are collected
+        const auto smooth = 1.0 - std::exp(-static_cast<double>(num_samples) / (kTimeSeconds * sample_rate_));
+        const auto weight = std::max(smooth, static_cast<double>(num_samples) / static_cast<double>(samples));
+        power += weight * (input - power);
+        return zldsp::chore::squareGainToDecibels(std::max(power, kMinRelativePower));
     }
 
     double Controller::AutoThresholdState::Window::getLevel(const bool relative) const {
@@ -1214,20 +1233,17 @@ namespace zlp {
         return std::min(level, 0.0);
     }
 
-    void Controller::processAutoThreshold(const size_t i, const std::span<double*> side_pointers, const size_t num_samples) {
+    void Controller::collectAutoThreshold(const size_t i, const std::span<double*> side_pointers, const size_t num_samples) {
         auto& state = auto_threshold_states_[i];
         auto& window = state.window;
         const bool relative = c_dynamic_th_relative_[i];
-        double block_sum_sqr = 0.0;
         bool updated = false;
         for (size_t start = 0; start < num_samples;) {
             const auto count = std::min(num_samples - start, auto_window_samples_ - window.num_samples);
             for (size_t chan = 0; chan < side_pointers.size(); ++chan) {
                 window.side_sum_sqr += zldsp::vector::sum_sqr(side_buffer_.channels[chan] + start, count);
                 if (relative) {
-                    const auto total = zldsp::vector::sum_sqr(side_pointers[chan] + start, count);
-                    window.total_sum_sqr += total;
-                    block_sum_sqr += total;
+                    window.total_sum_sqr += zldsp::vector::sum_sqr(side_pointers[chan] + start, count);
                 }
             }
             start += count;
@@ -1250,17 +1266,28 @@ namespace zlp {
             state.knee = std::clamp(0.5 * (results[2] - results[0]), kMinAutoKnee,
                                     static_cast<double>(PKneeW::kRange.end));
         }
+    }
 
+    void Controller::updateRelativeThreshold(const size_t i) {
+        const auto num_samples = level_windows_[i].num_samples;
+        const auto total = updateRelativeLevel(i, level_windows_[i].popPower(), num_samples);
+        dynamic_side_handlers_[i].setThreshold(total + c_relative_threshold_[i]);
+    }
+
+    void Controller::updateAutoThreshold(const size_t i) {
+        const auto& state = auto_threshold_states_[i];
+        const bool relative = c_dynamic_th_relative_[i];
         double total = 0.0;
         if (relative) {
-            const auto power = block_sum_sqr / static_cast<double>(num_samples);
+            const auto num_samples = level_windows_[i].num_samples;
+            const auto power = level_windows_[i].popPower();
             total = updateRelativeLevel(i, power, num_samples);
             if (!std::isfinite(power) || power <= kMinAutoPower) {
                 return;
             }
         }
         // use the partial window for auto-threshold until the first valid window
-        const auto level = std::isfinite(state.threshold) ? state.threshold : window.getLevel(relative);
+        const auto level = std::isfinite(state.threshold) ? state.threshold : state.window.getLevel(relative);
         if (!std::isfinite(level)) {
             return;
         }
@@ -1296,14 +1323,17 @@ namespace zlp {
                     zldsp::vector::copy(solo[chan], side_copy[0], num_samples);
                 }
             }
+            if (c_dynamic_th_relative_[i]) {
+                level_windows_[i].add(side_pointers, num_samples);
+            }
             if (c_dynamic_th_auto_[i]) {
-                processAutoThreshold(i, side_pointers, num_samples);
-            } else if (c_dynamic_th_relative_[i]) {
-                const auto total = updateRelativeLevel(i, getBlockPower(side_pointers, num_samples), num_samples);
-                dynamic_side_handlers_[i].setThreshold(total + c_relative_threshold_[i]);
-            } else if (c_editor_on_) {
-                const auto level = zldsp::chore::squareGainToDecibels(getBlockPower(side_copy, num_samples));
-                dynamic_side_loudness_display_[i].store(level, std::memory_order::relaxed);
+                collectAutoThreshold(i, side_pointers, num_samples);
+            } else if (!c_dynamic_th_relative_[i] && c_editor_on_) {
+                level_windows_[i].add(side_copy, num_samples);
+                if (level_windows_[i].num_samples >= long_window_samples_) {
+                    const auto level = zldsp::chore::squareGainToDecibels(level_windows_[i].popPower());
+                    dynamic_side_loudness_display_[i].store(level, std::memory_order::relaxed);
+                }
             }
         }
         // process the actual filter
@@ -1321,6 +1351,14 @@ namespace zlp {
                 main_pointers, side_copy, num_samples);
         }
         if constexpr (dynamic_on) {
+            // the next window uses the level of the finished one
+            if (isShortWindowEnd(num_samples)) {
+                if (c_dynamic_th_auto_[i]) {
+                    updateAutoThreshold(i);
+                } else if (c_dynamic_th_relative_[i]) {
+                    updateRelativeThreshold(i);
+                }
+            }
             if constexpr (dynamic_bypass) {
                 current_gains_[i].store(dynamic_side_handlers_[i].getBaseGain(), std::memory_order::relaxed);
             } else {
@@ -1439,6 +1477,17 @@ namespace zlp {
             for (size_t chan = 0; chan < 2; ++chan) {
                 main_pointers[chan][i] = std::clamp(main_pointers[chan][i], -ceiling, ceiling);
             }
+        }
+    }
+
+    void Controller::updateAGC() {
+        const auto pre_power = agc_pre_window_.popPower();
+        const auto post_power = agc_post_window_.popPower();
+        constexpr double kMinAGCPower = 1e-12;
+        if (std::isfinite(pre_power) && std::isfinite(post_power)
+            && pre_power >= kMinAGCPower && post_power >= kMinAGCPower) {
+            c_agc_gain_linear_ = std::clamp(std::sqrt(pre_power) / std::sqrt(post_power), 1e-3, 1e3);
+            updateOutputGain();
         }
     }
 

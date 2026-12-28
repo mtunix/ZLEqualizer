@@ -586,6 +586,31 @@ namespace zlp {
         std::array<double, kBandNum> c_relative_threshold_{}, c_threshold_offset_{}, c_knee_scale_{};
         // broadband reference for manual and auto relative thresholds
         std::array<double, kBandNum> relative_powers_{};
+        std::array<size_t, kBandNum> relative_samples_{};
+        // power of a band's detector input, collected over fixed windows that don't depend on the host block size
+        struct PowerWindow {
+            double sum_sqr{};
+            size_t num_samples{};
+
+            void add(const std::span<double*> channels, const size_t n) {
+                for (const auto* channel : channels) {
+                    sum_sqr += zldsp::vector::sum_sqr(channel, n);
+                }
+                num_samples += n;
+            }
+
+            double popPower() {
+                const auto power = num_samples > 0 ? sum_sqr / static_cast<double>(num_samples) : 0.0;
+                *this = {};
+                return power;
+            }
+        };
+
+        std::array<PowerWindow, kBandNum> level_windows_{};
+        // relative and auto thresholds are updated every short window, auto gain every long window
+        size_t short_window_samples_{64}, long_window_samples_{512};
+        // position in the long window
+        size_t window_pos_{0};
         // dynamic auto-threshold
         static constexpr double kMinAutoKnee = 5.0;
         static constexpr double kInvalidThreshold = std::numeric_limits<double>::quiet_NaN();
@@ -656,7 +681,7 @@ namespace zlp {
         // auto gain compensation
         std::atomic<bool> agc_on_{false};
         bool c_agc_on_{false};
-        double pre_square_sum_{1.};
+        PowerWindow agc_pre_window_{}, agc_post_window_{};
         double c_agc_gain_linear_{1.};
         // how far auto gain may push peaks above the recent input peak (+6 dB)
         static constexpr double kAGCHeadroom = 2.0;
@@ -686,6 +711,23 @@ namespace zlp {
         zldsp::delay::IntegerDelay<double> delay_{};
 
         double getRequestedDelaySeconds() const;
+
+        [[nodiscard]] bool needsFixedWindows() const;
+
+        [[nodiscard]] bool isShortWindowEnd(const size_t num_samples) const {
+            return (window_pos_ + num_samples) % short_window_samples_ == 0;
+        }
+
+        [[nodiscard]] bool isLongWindowEnd(const size_t num_samples) const {
+            return window_pos_ + num_samples == long_window_samples_;
+        }
+
+        template <bool bypass>
+        void processSegment(std::array<double*, 2> main_pointers,
+                            std::array<double*, 2> side_pointers,
+                            size_t num_samples);
+
+        void updateAGC();
 
         void prepareBuffer();
 
@@ -719,11 +761,15 @@ namespace zlp {
 
         void prepareDynamicParameters();
 
-        double updateRelativeLevel(size_t i, double block_power, size_t num_samples);
+        double updateRelativeLevel(size_t i, double power, size_t num_samples);
 
         void resetDetector(size_t i);
 
-        void processAutoThreshold(size_t i, std::span<double*> side_pointers, size_t num_samples);
+        void collectAutoThreshold(size_t i, std::span<double*> side_pointers, size_t num_samples);
+
+        void updateRelativeThreshold(size_t i);
+
+        void updateAutoThreshold(size_t i);
 
         void handleAsyncUpdate() override;
 
