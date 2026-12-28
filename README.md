@@ -1,25 +1,19 @@
-<p align="center">
-  <img src="docs/zlaudio.svg" width="7.5%" hspace="6.068%"/>
-  <img src="docs/logo.svg" width="7.5%" hspace="6.068%"/>
-</p>
+# Untitled EQ (working title)
 
-# ZL Equalizer 2
-![pluginval](<https://github.com/ZL-Audio/ZLEqualizer/actions/workflows/cmake_full_test.yml/badge.svg?branch=main>)
 [![License](https://img.shields.io/badge/License-AGPLv3-blue.svg)](https://opensource.org/license/agpl-v3)
-[![Downloads](https://img.shields.io/github/downloads/ZL-Audio/ZLEqualizer/total)](https://somsubhra.github.io/github-release-stats/?username=ZL-Audio&repository=ZLEqualizer&page=1&per_page=30)
 
-<img src="https://drive.google.com/uc?export=view&id=1xnUGRs3NvWL-2MZ2i8rg0g0bUnG6MSO2" style="width:750px; max-width: 100%; height: auto" />
+**This is an unnamed work in progress, not a finished plugin.** It is a fork, changed since December 2026, of
+[ZL Equalizer 2](https://github.com/ZL-Audio/ZLEqualizer) by ZL Audio, and it is not made, endorsed or supported by ZL Audio.
+If you want an equalizer to use today, get ZL Equalizer 2 from [their releases](https://github.com/ZL-Audio/ZLEqualizer/releases).
 
-## About
+The aim of the fork is a new interface that draws the equalizer on the sound itself, on ZL Equalizer 2's unchanged audio engine.
+What it will look like, how it is built and how far it is: [docs/new-interface](docs/new-interface/README.md).
 
-ZL Equalizer 2 is a dynamic equalizer plugin with the following key features:
-
-- **Unmatched Versatility**: Sculpt your sound with 6 filter structures, 11 filter types, 5 stereo modes, 7 variable slopes, and up to 24 frequency bands.
-- **Integrated Dynamic Control**: Go beyond static EQ with adjustable threshold, attack, release, and side-chain filters for powerful dynamic equalization.
-- **Pristine Precision**: 64-bit floating-point processing and advanced de-cramping technique deliver outstanding performance, ensuring exceptional clarity from the deepest lows to the highest highs.
-- **Intuitive Workflow**: A carefully designed interface with an interactive spectrum graph, smart collision detection, and smooth animations makes equalization fast and fluid.
-
-See the [project website](https://zl-audio.github.io/plugins/zlequalizer2/) for documentation and [GitHub Releases](https://github.com/ZL-Audio/ZLEqualizer/releases) for downloads.
+- The name, the plugin codes and the icon are placeholders and will change. Do not use a build in a project you want to open again later.
+- There are no releases. You can build it yourself, see below. The old interface is shown unless you turn the new one on.
+- It has its own IDs and its own settings folder, so it can sit beside an installed ZL Equalizer 2.
+- Please report problems with this fork here, not to ZL Audio.
+- [CHANGELOG.md](CHANGELOG.md) is the changelog of ZL Equalizer 2, up to the version this fork is based on.
 
 ## Build from Source
 
@@ -35,7 +29,7 @@ sudo apt-get update && sudo apt install libasound2-dev libx11-dev libxcomposite-
 
 ### Clone and Build
 
-Once you have set up the environment, you can clone the ZL Equalizer code, populate all submodules, then configure & build the code. Please set:
+Once you have set up the environment, you can get the code of this fork, populate all submodules, then configure & build the code. Please set:
 
 - the variable `ZL_JUCE_FORMATS` as a list of plugin formats that you want, e.g., `"VST3;LV2"`
 - the variable `ZL_EQ_BAND_NUM` as the number of bands, default 24 bands
@@ -48,38 +42,31 @@ Once you have set up the environment, you can clone the ZL Equalizer code, popul
 - If there are multiple compilers on your OS, you may need to pass extra flags to maker sure that cmake uses `LLVM/Clang`.
   - On Linux, you may pass `-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++`.
   - On Windows, you may pass `-DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl`.
+- `ZL_NEW_INTERFACE=ON` for the new interface, default off.
 
 ```console
-git clone https://github.com/ZL-Audio/ZLEqualizer
+git clone -b new-interface <address of this repository>
 cd ZLEqualizer
 git submodule update --init --recursive
 cmake -B Builds -G Ninja -DCMAKE_BUILD_TYPE=Release -DZL_JUCE_FORMATS="VST3;LV2" -DZL_HWY_STATIC_TARGET="NEON" .
 cmake --build Builds --config Release
 ```
 
-After building, the plugins should have been copied to the corresponding folders. If you want to disable the copy process, you can pass `-DZL_JUCE_COPY_PLUGIN=FALSE`, find the binary folders under `Builds/ZLEqualizer_artefacts/Release` and copy them manually.
-
-## Code Signing Policy
-
-ZL Equalizer 2 is eligible for the SignPath Foundation program. The production certificate is pending. Once enabled, the [release workflow](.github/workflows/cmake_release.yml) will sign each Windows MSI and the standalone, LV2 and VST3 binaries it contains.
-
-Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
-
-[zsliu98](https://github.com/zsliu98) is the sole Maintainer (with direct push/merge access), Reviewer, and Approver. External contributions are submitted via pull requests and reviewed before merging. Multi-factor authentication (MFA) is enforced on GitHub and SignPath.
+After building, the plugins should have been copied to the corresponding folders. If you want to disable the copy process, you can pass `-DZL_JUCE_COPY_PLUGIN=FALSE`, find the binary folders under `Builds/UntitledEQ_artefacts/Release` and copy them manually.
 
 ## Privacy Policy
 
-ZL Equalizer 2 runs completely offline. It does not collect telemetry or analytics and will not transfer any information to other networked systems.
+The plugin runs completely offline. It does not collect telemetry or analytics and will not transfer any information to other networked systems.
 
 ## AI Transparency
 
-Since October 2026, LLMs have assisted across various stages of this project's development. All code, documentation, and design choices are either authored or reviewed by the maintainer, who takes full responsibility for the quality, safety, and licensing of the final output.
+The changes in this fork are largely written by LLMs, under the direction of the fork's owner. ZL Equalizer 2 states that LLMs have assisted its development since October 2026.
 
 ## License
 
-ZL Equalizer 2 is licensed solely under AGPLv3 with no commercial dual-licensing, as found in [LICENSE.md](LICENSE.md). The [logo of ZL Audio](assets/zlaudio.svg) and the [logo of ZL Equalizer](assets/logo.svg) are branding/trademark assets (all rights reserved) and are not covered by AGPLv3.
+This fork is licensed under AGPLv3, as found in [LICENSE.md](LICENSE.md), like ZL Equalizer 2, which it is based on. The logos of ZL Audio and ZL Equalizer are not covered by AGPLv3 and are not used here.
 
-Copyright (c) 2023-2026 [zsliu98](https://github.com/zsliu98)
+ZL Equalizer 2: Copyright (c) 2023-2026 [zsliu98](https://github.com/zsliu98)
 
 JUCE framework from [JUCE](https://github.com/juce-framework/JUCE)
 

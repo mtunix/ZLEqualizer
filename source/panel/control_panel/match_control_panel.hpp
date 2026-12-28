@@ -12,6 +12,7 @@
 #include <functional>
 
 #include "../../state/ui_state.hpp"
+#include "../../state/user_folder.hpp"
 
 #include "../../PluginProcessor.hpp"
 #include "../../gui/button/click_button/click_button.hpp"
@@ -142,11 +143,7 @@ namespace zlpanel {
         MatchFFTPanel::SideMode target_mode_{MatchFFTPanel::SideMode::kBalance};
 
         std::unique_ptr<juce::FileChooser> chooser_;
-        const juce::File kPresetDirectory =
-            juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-            .getChildFile("ZL Audio")
-            .getChildFile(JucePlugin_Name)
-            .getChildFile("Match Presets");
+        const juce::File kPresetDirectory = zlstate::getUserFolder().getChildFile("Match Presets");
         std::vector<float> preset_freqs_, preset_dbs_{};
 
         void visibilityChanged() override;

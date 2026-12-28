@@ -130,7 +130,7 @@ namespace zlpanel {
         auto bound = getLocalBounds();
         bound.reduce(padding / 2, padding / 2);
 
-        logo_panel_.setBounds(bound.removeFromLeft(bound.getHeight() * 2 + padding));
+        logo_panel_.setBounds(bound.removeFromLeft(bound.getHeight()));
         bound.removeFromLeft(padding);
 
         bypass_button_.setBounds(bound.removeFromRight(bound.getHeight()));

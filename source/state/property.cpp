@@ -64,15 +64,6 @@ namespace zlstate {
         if (kUIPath.existsAsFile()) {
             return true;
         }
-        // check if old UI preset exists
-        // yes -> copy old UI preset to UI preset
-        if (kOldUIPath.existsAsFile()) {
-            if (const auto c_res = kOldUIPath.copyFileTo(kUIPath); c_res) {
-                if (const auto d_res = kOldUIPath.deleteFile(); d_res) {
-                    return true;
-                }
-            }
-        }
         // no -> create a blank UI preset
         const auto res = kUIPath.create();
         return res.wasOk();

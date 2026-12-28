@@ -97,42 +97,16 @@ jobs:
         run: |
           python3 -u packaging/check_dependency.py
 
-      - name: Import Certificates (macOS)
-        uses: apple-actions/import-codesign-certs@v7 # only exists as a tag right now
-        if: ${{ (runner.os == 'macOS') && (env.p12-file-base64 != '') }}
-        with:
-          p12-file-base64: ${{ secrets.DEV_ID_APP_CERT }}
-          p12-password: ${{ secrets.DEV_ID_APP_PASSWORD }}
-        env:
-          p12-file-base64: ${{ secrets.DEV_ID_APP_CERT }}
-
-      - name: Codesign and Create Individual Packages (macOS)
+      - name: Create Individual Packages (macOS)
         if: ${{ runner.os == 'macOS' }}
         run: |
           python3 -u packaging/packager_macOS.py
         env:
-          DEVELOPER_ID_APPLICATION: ${{ secrets.DEVELOPER_ID_APPLICATION }}
           MACOS_ARCH: ${{ matrix.architecture }}
 
-      - name: Sign Final Package (macOS)
-        if: ${{ (runner.os == 'macOS') && (env.APPLE_INSTALLER_DEV != '') }}
-        run: productsign --sign "${{ secrets.APPLE_INSTALLER_DEV }}" "${{ env.ARTIFACT_NAME }}_unsigned.pkg" "${{ env.ARTIFACT_NAME }}.pkg"
-        env:
-          APPLE_INSTALLER_DEV: ${{ secrets.APPLE_INSTALLER_DEV }}
-
       - name: Rename Final Package (macOS)
-        if: ${{ (runner.os == 'macOS') && (env.APPLE_INSTALLER_DEV == '') }}
+        if: ${{ runner.os == 'macOS' }}
         run: mv "${{ env.ARTIFACT_NAME }}_unsigned.pkg" "${{ env.ARTIFACT_NAME }}.pkg"
-        env:
-          APPLE_INSTALLER_DEV: ${{ secrets.APPLE_INSTALLER_DEV }}
-
-      - name: Notarize and Staple PKG (macOS)
-        if: ${{ (runner.os == 'macOS') && (env.NOTARIZATION_USERNAME != '')}}
-        run: |
-          xcrun notarytool submit "${{ env.ARTIFACT_NAME }}.pkg" --apple-id ${{ secrets.NOTARIZATION_USERNAME }} --password ${{ secrets.NOTARIZATION_PASSWORD }} --team-id ${{ secrets.TEAM_ID }} --wait
-          xcrun stapler staple "${{ env.ARTIFACT_NAME }}.pkg"
-        env:
-          NOTARIZATION_USERNAME: ${{ secrets.NOTARIZATION_USERNAME }}
 
       - name: Create DMG (macOS)
         if: ${{ runner.os == 'macOS' }}
@@ -172,14 +146,13 @@ jobs:
           wix build packaging/installer.wxs -ext WixToolset.UI.wixext -arch ${{ matrix.wix_arch }} -o "packaging/${{ env.ARTIFACT_NAME }}.msi"
           mv "packaging/${{ env.ARTIFACT_NAME }}.msi" "${{ env.ARTIFACTS_PATH }}/"
 
-      - name: Upload unsigned MSI for SignPath (Windows)
+      - name: Upload MSI (Windows)
         if: ${{ runner.os == 'Windows' }}
         uses: actions/upload-artifact@v7
         with:
-          name: unsigned-${{ matrix.name }}
+          name: ${{ matrix.name }}
           path: "${{ env.ARTIFACTS_PATH }}/${{ env.ARTIFACT_NAME }}.msi"
           if-no-files-found: error
-          retention-days: 1
 
       - name: Generate Zip (Linux)
         if: ${{ runner.os == 'Linux' }}
@@ -194,97 +167,20 @@ jobs:
           path: "${{ env.ARTIFACTS_PATH }}/${{ env.ARTIFACT_NAME }}.zip"
           if-no-files-found: error
 
-  sign_windows:
-    name: Sign Windows installers
-    needs: build_and_test
-    if: github.repository == 'ZL-Audio/ZLEqualizer' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')
-    runs-on: windows-2025
-    permissions:
-      contents: read
-      actions: read
-    outputs:
-      signed_msi_id: ${{ steps.upload_signed.outputs.artifact-id }}
-    steps:
-      - name: Check signing configuration
-        shell: bash
-        env:
-          POLICY: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
-          CONFIG: ${{ secrets.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
-        run: |
-          : "${POLICY:?Set the repository variable SIGNPATH_SIGNING_POLICY_SLUG}"
-          : "${CONFIG:?Set SIGNPATH_ARTIFACT_CONFIGURATION_SLUG}"
-
-      - name: Combine the three MSIs into one signing request
-        id: batch
-        uses: actions/upload-artifact/merge@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: signpath-input-${{ github.run_attempt }}
-          pattern: 'unsigned-Windows-{x86-64,x86-64-AVX2,arm64}'
-          separate-directories: false
-          retention-days: 1
-
-      - name: Deep-sign installers and plug-ins
-        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
-        with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: ${{ secrets.SIGNPATH_PROJECT_SLUG }}
-          artifact-configuration-slug: ${{ secrets.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
-          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
-          github-artifact-id: ${{ steps.batch.outputs.artifact-id }}
-          parameters: |
-            version: ${{ toJSON(needs.build_and_test.outputs.version) }}
-          wait-for-completion: true
-          wait-for-completion-timeout-in-seconds: 3600
-          output-artifact-directory: signed
-
-      - name: Check out verification script
-        uses: actions/checkout@v7
-        with:
-          path: source
-          sparse-checkout: packaging
-          persist-credentials: false
-
-      - name: Verify all MSI and payload signatures
-        shell: pwsh
-        env:
-          PRODUCT_NAME: ${{ needs.build_and_test.outputs.product }}
-          VERSION: ${{ needs.build_and_test.outputs.version }}
-        run: |
-          dotnet tool install --global wix --version 5.0.2
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ./source/packaging/verify_Windows.ps1 -Directory signed
-
-      - name: Upload verified Windows installers
-        id: upload_signed
-        uses: actions/upload-artifact@v7
-        with:
-          name: signed-Windows
-          path: signed/*.msi
-          if-no-files-found: error
-
   release:
-    # An empty artifact-ids input would make download-artifact fetch every artifact.
-    if: github.ref_type == 'tag' && needs.sign_windows.outputs.signed_msi_id != ''
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
-    needs: [build_and_test, sign_windows]
+    needs: build_and_test
     permissions:
       contents: write
       id-token: write
       attestations: write
 
     steps:
-      - name: Download verified Windows installers
+      - name: Download the packages
         uses: actions/download-artifact@v8
         with:
-          artifact-ids: ${{ needs.sign_windows.outputs.signed_msi_id }}
-          merge-multiple: true
-          path: downloads/Windows/
-
-      - name: Download final macOS and Linux packages
-        uses: actions/download-artifact@v8
-        with:
-          pattern: '{macOS-x86-64,macOS-arm64,Linux-x86-64,Linux-x86-64-AVX2,Linux-arm64}'
+          pattern: '{macOS,Linux,Windows}-*'
           path: downloads/
 
       - name: Stage only the expected release files
@@ -307,7 +203,7 @@ jobs:
           }
           mkdir installers
           for arch in x86-64 x86-64-AVX2 arm64; do
-            stage_asset "downloads/Windows/$PRODUCT_NAME-$VERSION-Windows-$arch.msi"
+            stage_asset "downloads/Windows-$arch/$PRODUCT_NAME-$VERSION-Windows-$arch.msi"
             stage_asset "downloads/Linux-$arch/$PRODUCT_NAME-$VERSION-Linux-$arch.zip"
           done
           for arch in x86-64 arm64; do

@@ -17,12 +17,15 @@ if (CMAKE_HOST_APPLE)
     set(CMAKE_XCODE_GENERATE_SCHEME OFF)
 endif ()
 
-# Change me!
+# PLACEHOLDERS: "Untitled EQ" is only a working title. The project name, plugin code, product name, company name,
+# manufacturer code, bundle ID and LV2 URI below must all be settled before anything is released, and never changed
+# after that: hosts and saved sessions find the plugin by them. They must also differ from those of ZL Equalizer 2.
+
 # This is the internal name of the project and the name of JUCE's shared code "target"
 # Note: This cannot have spaces (it may be 2023, but you can't have it all!)
 # Worry not, JUCE's PRODUCT_NAME can have spaces (and is DAWs display)
-set(PROJECT_NAME "ZLEqualizer")
-set(PLUGIN_CODE "Equ2")
+set(PROJECT_NAME "UntitledEQ")
+set(PLUGIN_CODE "UnEq")
 
 # Worry not, JUCE's PRODUCT_NAME can have spaces (and is what DAWs will display)
 # You can also just have it be the same thing as PROJECT_NAME
@@ -30,16 +33,16 @@ set(PLUGIN_CODE "Equ2")
 # #  set(PROJECT_NAME "MyPlugin_v${MAJOR_VERSION}")
 # Doing so enables major versions to show up in IDEs and DAWs as separate plugins
 # allowing you to change parameters and behavior without breaking existing user projects
-set(PRODUCT_NAME "ZL Equalizer 2")
+set(PRODUCT_NAME "Untitled EQ")
 
-# Change me! Used for the MacOS bundle name and Installers
-set(COMPANY_NAME "ZL")
-set(PLUGIN_MANUFACTURER_CODE "Zliu")
+# Used for the MacOS bundle name, the installers and the user's settings folder
+set(COMPANY_NAME "Untitled")
+set(PLUGIN_MANUFACTURER_CODE "Untl")
 
-# Change me! Used for the MacOS bundle identifier (and signing)
-set(BUNDLE_ID "com.zlaudio.plugins.ZLEqualizer2")
+# Used for the MacOS bundle identifier (and signing)
+set(BUNDLE_ID "com.example.untitledeq")
 
-set(LV2URI "https://github.com/ZL-Audio/ZLEqualizer2")
+set(LV2URI "urn:untitled-eq:dev")
 
 # For simplicity, the name of the CMake project is also the name of the target
 project(${PROJECT_NAME} VERSION ${CURRENT_VERSION})
@@ -62,6 +65,11 @@ else ()
     set(ZL_EDITOR_WANTS_KEYBOARD_FOCUS FALSE)
 endif ()
 message(STATUS "Accessibility support is ${ZL_ACCESSIBILITY}")
+
+option(ZL_NEW_INTERFACE "Show the new interface instead of the old one" OFF)
+message(STATUS "New interface is ${ZL_NEW_INTERFACE}")
+option(ZL_BUILD_TESTS "Build the test program" OFF)
+option(ZL_BUILD_TOOLS "Build the programs in tools/" OFF)
 
 if (NOT DEFINED ZL_EQ_BAND_NUM)
     message(STATUS "Compiling with default band number: 24")
@@ -218,6 +226,7 @@ target_compile_definitions(SharedCode
         #        JUCE_COREGRAPHICS_RENDER_WITH_MULTIPLE_PAINT_CALLS=1
         JUCE_SILENCE_XCODE_15_LINKER_WARNING=1
         ZL_ACCESSIBILITY=$<BOOL:${ZL_ACCESSIBILITY}>
+        ZL_NEW_INTERFACE=$<BOOL:${ZL_NEW_INTERFACE}>
 )
 
 # Link to any other modules you added (with juce_add_module) here!
@@ -274,6 +283,18 @@ target_link_options(SharedCode INTERFACE ${ZL_HWY_ARCH_FLAGS})
 
 # Link our SharedCode target
 target_link_libraries("${PROJECT_NAME}" PRIVATE SharedCode)
+
+# Console programs that use the plugin's own code
+if (ZL_BUILD_TESTS OR ZL_BUILD_TOOLS)
+    include(ConsoleProgram)
+endif ()
+if (ZL_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif ()
+if (ZL_BUILD_TOOLS)
+    add_subdirectory(tools/snapshot)
+endif ()
 
 # Pass some config to GA (like our PRODUCT_NAME)
 include(GitHubENV)

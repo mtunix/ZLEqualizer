@@ -56,11 +56,5 @@ namespace zlpanel {
         std::array<zlgui::combobox::CompactCombobox, 6> action_key_boxes_;
 
         std::unique_ptr<juce::FileChooser> chooser_;
-        inline auto static const kSettingDirectory =
-                juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-                .getChildFile("Audio")
-                .getChildFile("Presets")
-                .getChildFile(JucePlugin_Manufacturer)
-                .getChildFile("Shared Settings");
     };
 }

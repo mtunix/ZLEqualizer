@@ -17,7 +17,11 @@
 #include "accessibility/accessible_layer.hpp"
 #include "accessibility/accessible_overlay_host.hpp"
 #endif
+#if defined(ZL_NEW_INTERFACE) && ZL_NEW_INTERFACE
+#include "panel/sound_view/new_main_panel.hpp"
+#else
 #include "panel/main_panel.hpp"
+#endif
 #include "state/state.hpp"
 
 //==============================================================================
@@ -61,7 +65,12 @@ private:
     juce::Value last_ui_width_, last_ui_height_;
 
     zlgui::UIState base_;
+    // only one of the two may exist: the analyzer FIFO and the Notifiers have a single reader
+#if defined(ZL_NEW_INTERFACE) && ZL_NEW_INTERFACE
+    zlpanel::sound::NewMainPanel main_panel_;
+#else
     zlpanel::MainPanel main_panel_;
+#endif
 #if defined(ZL_ACCESSIBILITY) && ZL_ACCESSIBILITY
     zlaccessibility::AccessibleOverlayHost accessible_overlay_host_;
     zlaccessibility::AccessibleLayer accessible_layer_;

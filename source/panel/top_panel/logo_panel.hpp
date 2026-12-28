@@ -25,7 +25,7 @@ namespace zlpanel {
 
     private:
         zlgui::UIState& base_;
-        zlgui::TintedDrawable brand_drawable_, logo_drawable_;
+        zlgui::TintedDrawable logo_drawable_;
 
         void paint(juce::Graphics& g) override;
 

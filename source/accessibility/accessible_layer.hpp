@@ -76,10 +76,10 @@ namespace zlaccessibility {
          * @param p the processor that owns the parameters
          * @param base the editor state shared with the main panel
          * @param overlay_host the sibling component for focus feedback and text entry
-         * @param match_panel the editor's EQ Match controls and actions
+         * @param match_panel the editor's EQ Match controls and actions, or null if the interface has none
          */
         AccessibleLayer(PluginProcessor& p, zlgui::UIState& base, AccessibleOverlayHost& overlay_host,
-                        zlpanel::MatchControlPanel& match_panel);
+                        zlpanel::MatchControlPanel* match_panel);
 
         ~AccessibleLayer() override;
 
@@ -112,7 +112,7 @@ namespace zlaccessibility {
         // top-level groups
         AccessibleGroup global_group_{"Global Controls"};
         AccessibleGroup bands_group_{"EQ Bands"};
-        AccessibleMatchGroup match_group_;
+        std::unique_ptr<AccessibleMatchGroup> match_group_;
         AccessibleGroup output_group_{"Output Controls"};
         AccessibleGroup analyzer_group_{"Analyzer and Display Controls"};
 

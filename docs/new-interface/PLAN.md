@@ -7,7 +7,7 @@ Code facts were read from upstream commit `aa92a630` (after 1.4.2, on the way to
 
 | Phase | What the user gets | Status |
 |---|---|---|
-| 0 | Own name and IDs, a test program, pictures of the editor from the command line | not started |
+| 0 | Own name and IDs, a test program, pictures of the editor from the command line | done with **placeholder** name, IDs and icon; built and tried on Linux only, not in a host yet |
 | 1 | The picture, drawn from the real parameters, with a stand-in for the sound | not started |
 | 2 | The live sound | not started |
 | 3 | Dragging, the panel at the pointer, undo | not started |
@@ -52,9 +52,14 @@ writes the same parameters. The engine needs **one** small addition: hearing a s
 - **Solo works only on a band that exists**, and it filters the sound *before* the EQ. The mock listens after it.
   Keep the engine's way.
 - `total_gain_scale` scales all gains. The picture must show the scaled gain; the panel shows the band's own.
+- While `side_link` is on, the engine rewrites `side_filter_type`, `side_freq` and `side_q` whenever the band's own type,
+  frequency or Q changes (`FilterAttach`). Restoring a band must set those three last, or with the link off (undo, phase 3).
+- The editor's timers and threads only run while it is showing on a display. A test of the editor needs one too; a test of
+  the processor does not.
 - `SelectedBand` = `kBandNum` means nothing is selected.
-- Accessibility (`source/accessibility/`, macOS and Windows) takes a reference to the old `MatchControlPanel`
-  in the `PluginEditor` constructor. It needs a new home before the old panels can go.
+- Accessibility (`source/accessibility/`, macOS and Windows) takes a pointer to the old `MatchControlPanel`
+  in the `PluginEditor` constructor. The new interface passes null, which leaves EQ Match out for screen readers. It needs
+  a new home before the old panels can go.
 
 ## Structure
 
@@ -81,8 +86,8 @@ plus position and live gain per band.
 **The switch.** A CMake option `ZL_NEW_INTERFACE` picks which main panel `PluginEditor` builds. It is on by default from
 phase 3. With it off, the old interface still works, to compare against. Phase 6 removes the option and the old panels.
 
-**Upstream files we edit:** `PluginEditor.*`, `CMakeLists.txt`, the names and folders in phase 0, and
-`controller.*` in phase 4. Nothing else before phase 6.
+**Upstream files we edit:** `PluginEditor.*`, `CMakeLists.txt`, the names, folders and logo in phase 0,
+`accessible_layer.*` (EQ Match is optional), and `controller.*` in phase 4. Nothing else before phase 6.
 
 ## From the mock to the parameters
 
@@ -138,7 +143,13 @@ Each ends with a build that runs, its tests passing, and pictures next to the mo
 
 ### 0. Own identity, tests, pictures
 
-Needs the name.
+The owner has not chosen a name, so everything says "Untitled EQ" by "Untitled". The names, codes, bundle ID and LV2 URI are
+together at the top of `CMakeLists.txt` and **must be settled before any release and never changed after**. The icon
+(`assets/logo.svg`, `packaging/icon.svg` and the files made from it) is a placeholder too. Settings and presets live in one folder made
+from the company and product name (`source/state/user_folder.hpp`), so they move when the name does.
+
+Left for later: `cmake_nightly_release.yml` still signs and still hands over to a ZL-Audio workflow; it only runs when
+started by hand. The version still comes from upstream's Git tags. The credit panel must name where this fork's source is.
 
 - `CMakeLists.txt`: `PROJECT_NAME`, `PLUGIN_CODE`, `PRODUCT_NAME`, `COMPANY_NAME`, `PLUGIN_MANUFACTURER_CODE`, `BUNDLE_ID`,
   `LV2URI`. All must differ from ZL's, or a host mixes the two up. They cannot change after a release.
@@ -170,8 +181,8 @@ six points of the mock's start state; every sentence in the spec.
 - `usual_level`, the "now" shape, easing, and "playing" = sound within the last 300 ms.
 - **The after line is computed**, before + gain, not measured, so it answers a drag at once even in a pause.
 
-**Tests**: steady noise settles to its true level; silence changes nothing; held during a drag; a sudden 20 dB drop is
-followed within about 20 s; a 6 dB boost moves the after line by 6 dB on the same scale as the sound.
+**Tests**: steady noise settles to its true level; silence changes nothing; held during a drag; after a sudden 20 dB
+drop less than 6 dB is left at 20 s and 0.5 dB at 60 s, from a loud start; a 6 dB boost moves the after line by 6 dB on the same scale as the sound.
 **Done when** real music looks right to the owner in a host, and the measured output agrees with the after line within 1.5 dB on steady noise.
 
 ### 3. Hands on
@@ -229,6 +240,32 @@ cmake -S . -B Builds -G Ninja -DCMAKE_BUILD_TYPE=Release -DZL_HWY_STATIC_TARGET=
 cmake --build Builds
 ```
 
+Our own options, all off by default:
+
+| Option | Builds |
+|---|---|
+| `ZL_NEW_INTERFACE` | The new interface in place of the old one |
+| `ZL_BUILD_TESTS` | `tests/UntitledEQ_Tests`, also run by `ctest --test-dir Builds` |
+| `ZL_BUILD_TOOLS` | `tools/snapshot/UntitledEQ_Snapshot` |
+
+Turning one on or off in the same folder is fine, but `ZL_NEW_INTERFACE` compiles nearly everything again.
+Each program is linked with link-time optimisation, which needs memory. With little of it, link one at a time:
+`-DCMAKE_JOB_POOLS=link=1 -DCMAKE_JOB_POOL_LINK=link`.
+
+**Tests.** Add a `tests/test_*.cpp` with a `juce::UnitTest` and one static instance; CMake finds it. Both programs link the
+plugin's own library, so a test can build a `PluginProcessor`. Neither touches the user's settings folder.
+
+```bash
+Builds/tests/UntitledEQ_Tests                # all, or name categories; --list shows them
+```
+
+**Pictures.** The editor only runs while visible, so without a display use a virtual one. All options are at the top of
+`tools/snapshot/main.cpp`; the scenarios are `none`, `start`, `seven` and `original`.
+
+```bash
+xvfb-run -a Builds/tools/snapshot/UntitledEQ_Snapshot --scenario start --seconds 4 --size 1280x800 start.png
+```
+
 `ZL_HWY_STATIC_TARGET` is required; use `NEON` on ARM. `ZL_JUCE_COPY_PLUGIN=FALSE` keeps test builds out of the plugin folders.
 
 Checked on 2026-12-28 with these options on Linux (Clang 21, CMake 4.2, with ccache as compiler launcher): the unmodified code builds VST3 and
@@ -263,6 +300,6 @@ stay on ZL-Audio's copies, since we change nothing there.
 
 ## Open decisions
 
-1. **The name**, and with it the company name, codes and web address. Blocks phase 0; phase 1 could start before it.
+1. **The name**, and with it the company name, codes, bundle ID, LV2 URI, icon and web address. Placeholders are in use; blocks any release.
 2. **Phase 5 needs a mock.** It can be made at any time before.
 3. Whether to sign and package for macOS and Windows, or start with Linux and unsigned builds. Phase 6.

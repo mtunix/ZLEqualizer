@@ -26,7 +26,8 @@ namespace zlpanel {
         zlgui::UIState& base_;
 
         static constexpr auto kText =
-            u8"ZL Equalizer is Free and Open-source. ZL Equalizer is licensed under AGPLv3, except for the logo of ZL Audio and the logo of ZL Equalizer. You can obtain the corresponding source code at https://github.com/ZL-Audio/ZLEqualizer or https://gitee.com/ZL-Audio/ZLEqualizer.\n\n"
+            u8"Based on ZL Equalizer 2 by ZL Audio. This is a separate version with changes, not made or endorsed by ZL Audio.\n\n"
+            "This plugin is free and open-source, licensed under AGPLv3. ZL Equalizer 2 is licensed under AGPLv3 too. Its source code is at https://github.com/ZL-Audio/ZLEqualizer.\n\n"
             "Copyright (c) 2023-2026 [zsliu98](https://github.com/zsliu98)\n\n"
             "JUCE framework from [JUCE](https://github.com/juce-framework/JUCE)\n\n"
             "JUCE template from [pamplejuce](https://github.com/sudara/pamplejuce)\n\n"

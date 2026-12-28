@@ -11,25 +11,14 @@
 
 #include <algorithm>
 
+#include "../../state/user_folder.hpp"
 #include "BinaryData.h"
 #include "preset_list_layout.hpp"
 
 namespace zlpanel {
     namespace {
         juce::File getPresetsDirectory() {
-            return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-                .getChildFile("ZL Audio")
-                .getChildFile(JucePlugin_Name)
-                .getChildFile("Presets");
-        }
-
-        juce::File getLegacyPresetsDirectory() {
-            return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-                .getChildFile("Audio")
-                .getChildFile("Presets")
-                .getChildFile(JucePlugin_Manufacturer)
-                .getChildFile(JucePlugin_Name)
-                .getChildFile("Presets");
+            return zlstate::getUserFolder().getChildFile("Presets");
         }
 
         juce::Result ensureDirectoryExists(const juce::File& directory) {
@@ -47,31 +36,6 @@ namespace zlpanel {
 
             const auto result = directory.createDirectory();
             return result.wasOk() || directory.isDirectory() ? juce::Result::ok() : result;
-        }
-
-        juce::Result migrateLegacyPresets(const juce::File& destination) {
-            const auto legacy = getLegacyPresetsDirectory();
-            if (!legacy.isDirectory() || destination.exists()) {
-                return juce::Result::ok();
-            }
-
-            const auto parent = destination.getParentDirectory();
-            if (const auto result = ensureDirectoryExists(parent); result.failed()) {
-                return result;
-            }
-
-            const auto temporary = parent.getNonexistentChildFile(".Preset Migration", {}, false);
-            if (!legacy.copyDirectoryTo(temporary)) {
-                [[maybe_unused]] const auto flag = temporary.deleteRecursively();
-                return juce::Result::fail("Could not copy the existing presets");
-            }
-            if (!temporary.moveFileTo(destination)) {
-                [[maybe_unused]] const auto flag = temporary.deleteRecursively();
-                return destination.isDirectory()
-                    ? juce::Result::ok()
-                    : juce::Result::fail("Could not finish moving the existing presets");
-            }
-            return juce::Result::ok();
         }
 
         juce::String getDirectoryCreationError(const juce::String& message,
@@ -288,11 +252,6 @@ namespace zlpanel {
     }
 
     bool PresetBrowser::ensurePresetDirectory() {
-        if (const auto result = migrateLegacyPresets(presets_directory_); result.failed()) {
-            showError(getDirectoryCreationError("Could not migrate the existing presets.",
-                                                getLegacyPresetsDirectory(), result));
-        }
-
         if (const auto result = ensureDirectoryExists(presets_directory_); result.failed()) {
             showError(getDirectoryCreationError("Could not create the preset directory.",
                                                 presets_directory_, result));

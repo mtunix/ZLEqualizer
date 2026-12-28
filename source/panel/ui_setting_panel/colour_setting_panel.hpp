@@ -10,6 +10,7 @@
 #pragma once
 
 #include "../../state/ui_state.hpp"
+#include "../../state/user_folder.hpp"
 
 #include "../../gui/colour_selector/colour_map_selector.hpp"
 #include "../../gui/colour_selector/colour_opacity_selector.hpp"
@@ -49,11 +50,6 @@ namespace zlpanel {
         zlgui::colour_selector::ColourMapSelector c_map1_selector_, c_map2_selector_;
 
         std::unique_ptr<juce::FileChooser> chooser_;
-        inline auto static const kSettingDirectory =
-                juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-                .getChildFile("Audio")
-                .getChildFile("Presets")
-                .getChildFile(JucePlugin_Manufacturer)
-                .getChildFile("Shared Settings");
+        const juce::File kSettingDirectory = zlstate::getUserFolder().getChildFile("Shared Settings");
     };
 }

@@ -8,6 +8,7 @@
 // You should have received a copy of the GNU Affero General Public License along with ZLEqualizer. If not, see <https://www.gnu.org/licenses/>.
 
 #include "ui_setting_panel.hpp"
+#include "../../state/user_folder.hpp"
 #include "BinaryData.h"
 
 namespace zlpanel {
@@ -63,9 +64,7 @@ namespace zlpanel {
             base_.setPanelProperty(zlgui::PanelSettingIdx::kUISettingPanel, false);
         };
         folder_open_button_.getButton().onClick = []() {
-            const juce::File ui_file =
-                juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-                .getChildFile("ZL Audio").getChildFile(JucePlugin_Name).getChildFile("ui.xml");
+            const auto ui_file = zlstate::getUserFolder().getChildFile("ui.xml");
             if (ui_file.existsAsFile()) {
                 ui_file.revealToUser();
             }

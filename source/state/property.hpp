@@ -11,6 +11,8 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include "user_folder.hpp"
+
 namespace zlstate {
     class Property {
     public:
@@ -23,18 +25,7 @@ namespace zlstate {
         void saveAPVTS(juce::AudioProcessorValueTreeState& apvts);
 
     private:
-        const juce::File kOldPath =
-            juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-            .getChildFile("Audio")
-            .getChildFile("Presets")
-            .getChildFile(JucePlugin_Manufacturer)
-            .getChildFile(JucePlugin_Name);
-        const juce::File kOldUIPath = kOldPath.getChildFile("ui.xml");
-
-        const juce::File kPath =
-            juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-            .getChildFile("ZL Audio")
-            .getChildFile(JucePlugin_Name);
+        const juce::File kPath = getUserFolder();
         const juce::File kUIPath = kPath.getChildFile("ui.xml");
 
         std::mutex mutex_;

@@ -20,11 +20,20 @@ PluginEditor::PluginEditor(PluginProcessor& p) :
            zlstate::getStateParameterLayout()),
     property_(state_),
     base_(state_),
+#if defined(ZL_NEW_INTERFACE) && ZL_NEW_INTERFACE
+    main_panel_(p, base_)
+#else
     main_panel_(p, base_, static_cast<zlpanel::multilingual::TooltipLanguage>(std::round(
                     zlpanel::getValue(state_, zlstate::PTooltipLang::kID))))
+#endif
 #if defined(ZL_ACCESSIBILITY) && ZL_ACCESSIBILITY
     , accessible_overlay_host_(base_.gui),
-    accessible_layer_(p, base_, accessible_overlay_host_, main_panel_.getControlPanel().getMatchControlPanel())
+    accessible_layer_(p, base_, accessible_overlay_host_,
+#if defined(ZL_NEW_INTERFACE) && ZL_NEW_INTERFACE
+                      nullptr)
+#else
+                      &main_panel_.getControlPanel().getMatchControlPanel())
+#endif
 #endif
 {
     // set font
@@ -48,8 +57,13 @@ PluginEditor::PluginEditor(PluginProcessor& p) :
     // add the main panel
     addAndMakeVisible(main_panel_);
 #endif
+    // right clicks open the host's parameter menu
+#if defined(ZL_NEW_INTERFACE) && ZL_NEW_INTERFACE
+    main_panel_.addMouseListener(this, true);
+#else
     main_panel_.getControlPanel().addMouseListener(this, true);
     main_panel_.getOutputPanel().addMouseListener(this, true);
+#endif
 
     // set size & size listener
     setResizeLimits(static_cast<int>(zlstate::PWindowW::kMinV - 1),
