@@ -9,7 +9,10 @@
 
 // Runs the tests. Without arguments it runs all of them; otherwise only the categories named:
 //
-//     UntitledEQ_Tests [--list] [category ...]
+//     UntitledEQ_Tests [--list] [--require-display] [category ...]
+//
+// Some checks need a display and the keyboard. Where they are missing, these are skipped and counted at the end; with
+// --require-display, each of them is a failure. A virtual display gives windows the keyboard only with a window manager.
 //
 // It returns 0 only if at least one test ran and none failed.
 
@@ -17,6 +20,7 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include "skipped.hpp"
 #include "temporary_user_folder.hpp"
 
 namespace {
@@ -33,14 +37,15 @@ int main(const int argc, char* argv[]) {
 
     const auto categories = juce::UnitTest::getAllCategories();
     juce::Array<juce::UnitTest*> tests;
-    if (argc < 2) {
-        tests = juce::UnitTest::getAllTests();
-    }
     for (int i = 1; i < argc; ++i) {
         const auto name = juce::String::fromUTF8(argv[i]);
         if (name == "--list") {
             std::cout << categories.joinIntoString("\n") << std::endl;
             return 0;
+        }
+        if (name == "--require-display") {
+            zltest::Skipped::get().is_failure = true;
+            continue;
         }
         if (!categories.contains(name)) {
             std::cerr << "There is no category \"" << name << "\". There are: "
@@ -48,6 +53,10 @@ int main(const int argc, char* argv[]) {
             return 1;
         }
         tests.addArray(juce::UnitTest::getTestsInCategory(name));
+    }
+
+    if (tests.isEmpty()) {
+        tests = juce::UnitTest::getAllTests();
     }
 
     ConsoleRunner runner;
@@ -60,5 +69,8 @@ int main(const int argc, char* argv[]) {
         failures += runner.getResult(i)->failures;
     }
     std::cout << passes << " checks passed, " << failures << " failed" << std::endl;
+    if (const auto skipped = zltest::Skipped::get().count; skipped > 0) {
+        std::cout << "NOT CHECKED: " << skipped << " parts were skipped, search for SKIPPED above" << std::endl;
+    }
     return failures == 0 && passes > 0 ? 0 : 1;
 }

@@ -125,11 +125,10 @@ namespace zlpanel::sound::look {
     /** the middles of the two lines are this far above and below the middle of the label */
     inline constexpr float kLabelLineOffset = 9.f;
     inline constexpr float kLabelMinWidth = 70.f;
-    /** labels nearer to each other than this move apart by the step */
-    inline constexpr float kLabelNearX = 92.f;
-    inline constexpr float kLabelNearY = 38.f;
+    /** labels at the same place move apart by the step, and have this much room between them */
+    inline constexpr float kLabelSpace = 22.f;
     inline constexpr float kLabelStep = 40.f;
-    /** labels stay this far away from the left and the right edge */
+    /** the text of labels stays this far away from the left and the right edge */
     inline constexpr float kLabelMarginLeft = 12.f;
     inline constexpr float kLabelMarginRight = 40.f;
     /** between a label and an open panel */
@@ -149,12 +148,16 @@ namespace zlpanel::sound::look {
     inline constexpr float kLegendGap = 18.f;
     /** the middle of the help line */
     inline constexpr float kHelpY = 82.f;
+    /** the same if there is no room beside the legend, for what has to be said */
+    inline constexpr float kHintY = 104.f;
     inline constexpr float kTagHeight = 24.f;
     inline constexpr float kTagPadding = 10.f;
     inline constexpr float kTagCorner = 8.f;
     /** the left and the top of the tag as seen from the pointer */
     inline constexpr float kTagOffsetX = 16.f;
     inline constexpr float kTagOffsetY = -36.f;
+    /** the top of the tag if it goes below the pointer, so that it does not cover the legend or the help */
+    inline constexpr float kTagOffsetBelow = 24.f;
     /** text never gets smaller than at this many pixels per design pixel */
     inline constexpr float kTextMinUnit = .62f;
 

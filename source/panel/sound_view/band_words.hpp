@@ -101,7 +101,7 @@ namespace zlpanel::sound {
         return {};
     }
 
-    /** the lowest and highest value of a slider, also for typed numbers */
+    /** the lowest and highest value of a slider; the frequencies are those of the picture */
     [[nodiscard]] constexpr FieldRange getFieldRange(const Field field) {
         switch (field) {
         case Field::kGain: return {-24.0, 24.0};
@@ -112,6 +112,11 @@ namespace zlpanel::sound {
         case Field::kRelease: return {10.0, 1500.0};
         }
         return {0.0, 0.0};
+    }
+
+    /** the lowest and highest value that can be typed: the engine has more low frequencies than the picture */
+    [[nodiscard]] constexpr FieldRange getTypedRange(const Field field) {
+        return field == Field::kFreq ? FieldRange{10.0, 20000.0} : getFieldRange(field);
     }
 
     // numbers
@@ -162,7 +167,10 @@ namespace zlpanel::sound {
         case Field::kGain: return formatGain(value);
         case Field::kFreq: return formatFreq(value);
         case Field::kWidth: return formatSize(value, 2) + " oct";
-        case Field::kThreshold: return getMinus() + formatSize(value, 0) + " dB";
+        case Field::kThreshold: {
+            const auto size = formatSize(value, 0);
+            return (size == "0" ? juce::String() : getMinus()) + size + " dB";
+        }
         case Field::kAttack:
         case Field::kRelease: return formatSize(value, value < 10.0 ? 1 : 0) + " ms";
         }
@@ -170,34 +178,59 @@ namespace zlpanel::sound {
     }
 
     /**
-     * read a number that was typed, with or without a unit: "2.5k", "-6", "−6", "0,7", "400 Hz", "1.5 s"
+     * take the separator of the thousands out of a number that was typed: "1,000", "1.250,5"
+     *
+     * One separator with exactly three digits after it can also be a decimal point. It is one if the number would be
+     * larger than the highest value without it.
+     */
+    [[nodiscard]] inline juce::String joinThousands(const juce::String& number, const double highest) {
+        const auto first = number.indexOfAnyOf(".,");
+        if (first < 1 || first > 3 || number[0] == '0') {
+            return number;
+        }
+        const auto joined = number.substring(0, first) + number.substring(first + 1);
+        const auto second = joined.indexOfAnyOf(".,");
+        if ((second < 0 ? joined.length() : second) != first + 3
+            || (second >= 0 && joined[second] == number[first])
+            || joined.replaceCharacter(',', '.').getDoubleValue() > highest) {
+            return number;
+        }
+        return joined;
+    }
+
+    /**
+     * read a number that was typed, with or without a unit: "2.5k", "-6", "−6", "0,7", "400 Hz", "1.5 s", "1,000 Hz"
      *
      * a threshold can be typed without its minus; a value out of range becomes the nearest one in range
      * @return nothing if the text is not a number for this field, then the old value should stay
      */
     [[nodiscard]] inline std::optional<double> parseField(const Field field, const juce::String& text) {
-        const auto trimmed = text.replaceCharacter(static_cast<juce::juce_wchar>(0xa0), ' ').trim().toLowerCase();
-        auto c = trimmed.getCharPointer();
-
-        const auto sign = *c;
+        auto rest = text.replaceCharacter(static_cast<juce::juce_wchar>(0xa0), ' ').trim().toLowerCase();
+        const auto sign = rest[0];
         // hyphen, minus sign, en dash
         const auto negative = sign == '-' || sign == 0x2212 || sign == 0x2013;
         if (negative || sign == '+') {
-            ++c;
+            rest = rest.substring(1);
+        }
+        const auto range = getTypedRange(field);
+        auto number = rest.initialSectionContainingOnly("0123456789.,");
+        const auto unit = rest.substring(number.length()).trim();
+        if (unit.isEmpty() || unit == "hz" || unit == "ms") {
+            number = joinThousands(number, range.high);
         }
 
         auto value = 0.0, divisor = 1.0;
         auto has_digit = false, has_point = false;
-        for (;; ++c) {
+        for (auto c = number.getCharPointer(); !c.isEmpty(); ++c) {
             const auto x = *c;
             if (x >= '0' && x <= '9') {
                 has_digit = true;
                 value = value * 10.0 + static_cast<double>(x - '0');
                 divisor *= has_point ? 10.0 : 1.0;
-            } else if ((x == '.' || x == ',') && !has_point) {
-                has_point = true;
+            } else if (has_point) {
+                return std::nullopt;
             } else {
-                break;
+                has_point = true;
             }
         }
         value /= divisor;
@@ -205,7 +238,6 @@ namespace zlpanel::sound {
             return std::nullopt;
         }
 
-        const auto unit = juce::String(c).trim();
         if (unit.isNotEmpty()) {
             switch (field) {
             case Field::kGain:
@@ -240,7 +272,6 @@ namespace zlpanel::sound {
         if (negative || field == Field::kThreshold) {
             value = -value;
         }
-        const auto range = getFieldRange(field);
         return std::clamp(value, range.low, range.high);
     }
 

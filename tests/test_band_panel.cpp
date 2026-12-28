@@ -88,6 +88,20 @@ namespace {
             s.mouseUp(mouse(s, at, keys));
         }
 
+        /** what lasts as long as it is held ends when nobody can see it */
+        void showInWindow() {
+            view.addToDesktop(juce::ComponentPeer::windowIsTemporary);
+            view.setVisible(true);
+        }
+
+        /** long enough for a few looks at the mouse */
+        static void letTimersRun() {
+            for (int i = 0; i < 8; ++i) {
+                juce::Thread::sleep(25);
+                juce::Timer::callPendingTimersSynchronously();
+            }
+        }
+
         /** the distance from a point of the view to a control */
         float distance(juce::Component& c, const Point p) const {
             return getDistance(view.getLocalArea(&c, c.getLocalBounds()).toFloat(), p);
@@ -106,6 +120,7 @@ namespace {
             testDistance();
             testFollowing();
             testTyping();
+            testAuto();
             testDragging();
             testKeys();
             testButtons();
@@ -211,12 +226,56 @@ namespace {
             f.button("Only when too loud").onClick();
             expectWithinAbsoluteError(f.panel.getBox().getHeight(), 326.f, 1e-3f);
             expect(!f.panel.getPlace().up);
-            expectWithinAbsoluteError(f.panel.getBox().getBottom(), 758.f, 1e-3f);
+            // there is no room below, so the new rows are above and the others stay
+            expectWithinAbsoluteError(f.panel.getBox().getBottom(), 738.f, 1e-3f);
             expect(f.slider("Threshold").isVisible());
             expectEquals(f.number("Threshold").getText(), juce::String("Auto"));
             f.button("Only when too loud").onClick();
             expectWithinAbsoluteError(f.panel.getBox().getY(), 512.f, 1e-3f);
             expect(!f.slider("Threshold").isVisible());
+
+            beginTest("Only when too loud stays under the pointer, wherever it fits");
+            for (const auto x : {300.f, 1100.f}) {
+                for (auto y = 70.f; y < 758.f; y += 23.f) {
+                    PanelFixture g;
+                    g.edit.create({400.0, -9.0, .35});
+                    g.panel.open(0, {x, y});
+                    const auto what = juce::String(x) + ", " + juce::String(y);
+                    auto& button = g.button("Only when too loud");
+                    const auto get_places = [&g] {
+                        std::vector<juce::Rectangle<int>> places;
+                        for (const auto* name : {"Only when too loud", "Delete", "On", "Hold to hear"}) {
+                            auto& b = g.button(name);
+                            places.push_back(g.view.getLocalArea(&b, b.getLocalBounds()));
+                        }
+                        return places;
+                    };
+                    const auto places = get_places();
+                    for (auto i = 0; i < 2; ++i) {
+                        button.onClick();
+                        expect(get_places() == places, what);
+                        expect(juce::Rectangle<float>(8.f, 66.f, 1264.f, 692.f).expanded(.1f)
+                                .contains(g.panel.getBox()), what);
+                        for (auto* child : g.panel.getChildren()) {
+                            expect(!child->isVisible() || g.panel.getLocalArea(&g.view, g.panel.getBox()).expanded(1.f)
+                                    .contains(child->getBounds().toFloat()), what + ": " + child->getTitle());
+                            for (auto* other : g.panel.getChildren()) {
+                                // a slider and its number have the same row
+                                expect(child == other || !child->isVisible() || !other->isVisible()
+                                       || child->getBounds().getIntersection(other->getBounds()).getHeight() < 2
+                                       || child->getBounds().getIntersection(other->getBounds()).getWidth() < 9, what);
+                            }
+                        }
+                    }
+                }
+            }
+
+            beginTest("Hold to hear can be pressed only while the EQ is heard");
+            f.panel.setOriginal(true);
+            expect(!f.button("Hold to hear").isEnabled());
+            expect(f.button("Delete").isEnabled() && f.slider("Gain").isEnabled());
+            f.panel.setOriginal(false);
+            expect(f.button("Hold to hear").isEnabled());
 
             beginTest("The mouse goes through the shadow");
             const auto box = f.panel.getBox();
@@ -321,6 +380,32 @@ namespace {
             check("Gain", "loud", 24.0, "+24.0 dB");
             check("Gain", "", 24.0, "+24.0 dB");
 
+            beginTest("A frequency below the picture can be typed, but not reached with the mouse or a key");
+            f.type("Frequency", "20");
+            expectWithinAbsoluteError(f.edit.read(0).freq, 20.0, 1e-3);
+            expectEquals(f.number("Frequency").getText(), juce::String("20 Hz"));
+            f.slider("Frequency").keyPressed(juce::KeyPress(juce::KeyPress::leftKey));
+            expectWithinAbsoluteError(f.edit.read(0).freq, 20.0, 1e-3);
+            f.type("Frequency", "1,000 Hz");
+            expectWithinAbsoluteError(f.edit.read(0).freq, 1000.0, 1e-3);
+            for (int i = 0; i < 200; ++i) {
+                f.slider("Frequency").keyPressed(juce::KeyPress(juce::KeyPress::leftKey));
+            }
+            expectWithinAbsoluteError(f.edit.read(0).freq, 28.0, 1e-2);
+
+            beginTest("After typing nothing is selected, or it would be drawn a second time");
+            for (const auto* text : {"", "24"}) {
+                auto& box = f.number("Gain");
+                box.focusGained(juce::Component::focusChangedByTabKey);
+                box.selectAll();
+                if (juce::String(text).isNotEmpty()) {
+                    box.setText(text, false);
+                    box.selectAll();
+                }
+                box.keyPressed(juce::KeyPress(juce::KeyPress::returnKey));
+                expect(box.getHighlightedRegion().isEmpty());
+            }
+
             beginTest("Escape and leaving");
             const auto before = f.readAll();
             f.type("Gain", "3", juce::KeyPress::escapeKey);
@@ -350,6 +435,42 @@ namespace {
             expectWithinAbsoluteError(f.edit.read(1).gain, 1.0, 1e-3);
             expectEquals(box.getText(), juce::String("+1.0 dB"));
 
+            beginTest("What is typed when the host takes the band away counts for nothing");
+            for (const auto by_refresh : {true, false}) {
+                PanelFixture g;
+                g.edit.create({400.0, -9.0, .35});
+                g.panel.open(0, {500.f, 400.f});
+                g.number("Gain").focusGained(juce::Component::focusChangedByTabKey);
+                g.number("Gain").setText("7", false);
+                g.number("Frequency").focusGained(juce::Component::focusChangedByTabKey);
+                g.number("Frequency").setText("2k", false);
+                g.automate(BandPara::kFilterStatus, zlp::kOff);
+                const auto removed = g.readAll();
+                by_refresh ? g.panel.refresh() : g.panel.close();
+                expect(!g.panel.isOpen());
+                expectEquals(g.closes, 1);
+                expect(g.readAll() == removed);
+            }
+
+            beginTest("Closing again while it closes does nothing");
+            {
+                PanelFixture g;
+                g.edit.create({400.0, -9.0, .35});
+                g.panel.open(0, {500.f, 400.f});
+                g.panel.onClose = [&g] {
+                    ++g.closes;
+                    g.panel.close();
+                    g.panel.refresh();
+                };
+                g.panel.onHearEnd = [&g] { g.panel.close(); };
+                auto& hear = g.find<HoldButton>("Hold to hear");
+                hear.mouseDown(PanelFixture::mouse(hear, {5.f, 5.f}, juce::ModifierKeys::leftButtonModifier));
+                g.number("Gain").setText("7", false);
+                g.panel.close();
+                expectEquals(g.closes, 1);
+                expectWithinAbsoluteError(g.edit.read(0).gain, 7.0, 1e-3);
+            }
+
             beginTest("Automation does not disturb typing");
             box.focusGained(juce::Component::focusChangedByTabKey);
             box.setText("8", false);
@@ -368,6 +489,37 @@ namespace {
             expectEquals(f.number("Threshold").getText(), juce::String("Auto"));
             f.type("Attack", "4");
             expectEquals(f.number("Attack").getText(), juce::String("4.0 ms"));
+        }
+
+        void testAuto() {
+            beginTest("A double-click on the threshold, or on its number, makes it automatic again");
+            PanelFixture f;
+            f.edit.create({400.0, -9.0, .35});
+            f.edit.setDynamic(0, true);
+            f.panel.open(0, {300.f, 300.f});
+            auto& slider = f.slider("Threshold");
+            auto& number = f.number("Threshold");
+            const juce::ModifierKeys left(juce::ModifierKeys::leftButtonModifier);
+            f.type("Threshold", "-30");
+            expect(number.getText() != "Auto", number.getText());
+            slider.mouseDoubleClick(PanelFixture::mouse(slider, {20.f, 10.f}, left));
+            expectEquals(number.getText(), juce::String("Auto"));
+            expect(f.edit.read(0).threshold_kind == BandValues::Threshold::kAuto);
+            f.edit.undo();
+            f.panel.refresh();
+            expect(number.getText() != "Auto", "it is one step for undo");
+            number.focusGained(juce::Component::focusChangedByMouseClick);
+            number.setText("-5", false);
+            number.mouseDoubleClick(PanelFixture::mouse(number, {20.f, 10.f}, left));
+            expectEquals(number.getText(), juce::String("Auto"));
+            expect(f.edit.read(0).threshold_kind == BandValues::Threshold::kAuto);
+            // it says so
+            for (juce::SettableTooltipClient* c : {static_cast<juce::SettableTooltipClient*>(&slider),
+                                                   static_cast<juce::SettableTooltipClient*>(&number)}) {
+                expect(c->getTooltip().contains("Double-click"));
+            }
+            expect(slider.getDescription().contains("Double-click"));
+            expect(number.getDescription().contains("Double-click"));
         }
 
         void testDragging() {
@@ -415,6 +567,36 @@ namespace {
             f.panel.close();
             expect(!f.edit.isDragging());
             expect(host.isBalanced());
+
+            beginTest("A drag ends when the system never says that the button went up");
+            if (zltest::needsDisplay(*this, "a lost mouse button")) {
+                zltest::FakeInput input;
+                f.panel.open(0, {500.f, 400.f});
+                f.showInWindow();
+                const auto start = [&] {
+                    input.buttons = left;
+                    s.mouseDown(PanelFixture::mouse(s, {20.f, 5.f}, left));
+                    s.mouseDrag(PanelFixture::mouse(s, {40.f, 5.f}, left));
+                };
+                start();
+                PanelFixture::letTimersRun();
+                expect(f.edit.isDragging());
+                input.buttons = {};
+                PanelFixture::letTimersRun();
+                expect(!f.edit.isDragging());
+                expect(!f.panel.isBusy());
+                const auto gain = f.edit.read(0).gain;
+                s.mouseDrag(PanelFixture::mouse(s, {60.f, 5.f}, left));
+                expect(juce::exactlyEqual(f.edit.read(0).gain, gain), "it does not go on by itself");
+                start();
+                input.buttons = juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier
+                                                   | juce::ModifierKeys::rightButtonModifier);
+                PanelFixture::letTimersRun();
+                expect(!f.edit.isDragging(), "a second button");
+                f.view.removeFromDesktop();
+                f.panel.close();
+                expect(host.isBalanced());
+            }
 
             beginTest("Dragging an automatic threshold");
             f.panel.open(0, {500.f, 400.f});
@@ -465,6 +647,23 @@ namespace {
             expectEquals(f.closes, 1);
             f.edit.undo();
             expect(f.edit.read(0).exists);
+
+            beginTest("No button brings back a band that the host has just taken away");
+            f.panel.open(0, {500.f, 400.f});
+            f.automate(BandPara::kFilterStatus, zlp::kOff);
+            const auto removed = f.readAll();
+            on.onClick();
+            f.panel.open(0, {500.f, 400.f});
+            expect(f.readAll() == removed);
+            for (const auto* name : {"On", "Only when too loud", "Delete"}) {
+                f.automate(BandPara::kFilterStatus, zlp::kOn);
+                f.panel.open(0, {500.f, 400.f});
+                f.automate(BandPara::kFilterStatus, zlp::kOff);
+                f.button(name).onClick();
+                expect(f.readAll() == removed, name);
+                expect(!f.panel.isOpen(), name);
+            }
+            f.automate(BandPara::kFilterStatus, zlp::kOn);
 
             beginTest("A right click presses no button");
             f.panel.open(0, {500.f, 400.f});
@@ -608,8 +807,7 @@ namespace {
             } window;
             window.setSize(1280, 800);
             window.addAndMakeVisible(f.view);
-            if (juce::Desktop::getInstance().getDisplays().getPrimaryDisplay() == nullptr) {
-                logMessage("no display: the values were not checked");
+            if (!zltest::needsDisplay(*this, "the values for screen readers")) {
                 return;
             }
             window.addToDesktop(juce::ComponentPeer::windowIsTemporary);
@@ -633,8 +831,7 @@ namespace {
         /** the panel in a window, with the mouse and the keyboard as the system reports them */
         void testWindow() {
             beginTest("Clicking and typing in a window");
-            if (juce::Desktop::getInstance().getDisplays().getPrimaryDisplay() == nullptr) {
-                logMessage("no display: not checked");
+            if (!zltest::needsDisplay(*this, "clicking and typing")) {
                 return;
             }
             PanelFixture f;
@@ -696,7 +893,7 @@ namespace {
             send(centre(box), none);
             send(centre(box), left);
             send(centre(box), none);
-            if (box.hasKeyboardFocus(true)) {
+            if (zltest::needsKeyboard(*this, box.hasKeyboardFocus(true), "typing")) {
                 expect(f.panel.isBusy());
                 peer->handleKeyPress(juce::KeyPress('5', juce::ModifierKeys(), '5'));
                 expectEquals(box.getText(), juce::String("5"), "the old number was selected");
@@ -706,8 +903,6 @@ namespace {
                 expect(!f.panel.isBusy());
                 peer->handleKeyPress(juce::KeyPress(juce::KeyPress::escapeKey));
                 expect(!f.panel.isOpen());
-            } else {
-                logMessage("no keyboard focus: typing was not checked");
             }
             f.view.removeFromDesktop();
         }

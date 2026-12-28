@@ -13,6 +13,7 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include "label_places.hpp"
 #include "sound_font.hpp"
 #include "sound_model.hpp"
 
@@ -33,19 +34,26 @@ namespace zlpanel::sound {
         juce::Point<float> pointer{};
         /** the tag is light while dragging or listening */
         bool tag_light{false};
-        /** the open panel; the label of the selected band moves aside. Empty if there is none */
+        /** the open panel; labels move aside. Empty if there is none */
         juce::Rectangle<float> covered{};
-        /** the panel is to the left of the pointer, so its label goes to the right */
-        bool covered_left{false};
         /** the line of help, until the first edit */
         bool show_help{true};
+        /** say in its place that changes are not heard */
+        bool original{false};
 
         bool operator==(const ViewState& other) const {
+            return hasSameTag(other) && isSameWithoutTag(other);
+        }
+
+        [[nodiscard]] bool hasSameTag(const ViewState& other) const {
+            return tag == other.tag && pointer == other.pointer && tag_light == other.tag_light;
+        }
+
+        [[nodiscard]] bool isSameWithoutTag(const ViewState& other) const {
             // std::equal_to compares floats without a warning; every difference counts
             return selected == other.selected && lit == other.lit && dragged == other.dragged
-                && std::equal_to{}(listening, other.listening) && tag == other.tag && pointer == other.pointer
-                && tag_light == other.tag_light && covered == other.covered && covered_left == other.covered_left
-                && show_help == other.show_help;
+                && std::equal_to{}(listening, other.listening) && covered == other.covered
+                && show_help == other.show_help && original == other.original;
         }
     };
 
@@ -83,6 +91,17 @@ namespace zlpanel::sound {
         /** the same for the dots alone */
         [[nodiscard]] int findDotAt(juce::Point<float> point) const;
 
+        /** where the label of a band is; empty if it has none now */
+        [[nodiscard]] juce::Rectangle<float> getLabelBox(const size_t band) const { return places_.getBox(band); }
+
+        /** where the tag is; empty if there is none */
+        [[nodiscard]] juce::Rectangle<float> getTagBox() const { return tag_box_; }
+
+        /** the legend, and the line of help or the hint about the original; empty if it is not shown */
+        [[nodiscard]] juce::Rectangle<float> getLegendBox() const { return legend_box_; }
+
+        [[nodiscard]] juce::Rectangle<float> getHelpBox() const;
+
         void paint(juce::Graphics& g) override;
 
         void resized() override;
@@ -93,9 +112,9 @@ namespace zlpanel::sound {
         /** the two lines of text at a band as a picture; making it is slow, so it is kept until the text changes */
         struct Label {
             BandLabel text{};
-            /** the size of the text, and the pixels of the picture for each of the component */
+            std::array<SoundFont::Line, 2> lines;
+            /** the size of the text, and the pixels of the picture for each of the component; 0 without a picture */
             float unit{0.f}, pixels{0.f};
-            /** the width of the first line */
             float width{0.f};
             juce::Image image;
         };
@@ -111,15 +130,24 @@ namespace zlpanel::sound {
         std::array<BandDot, kMaxBands> dots_{};
         std::array<Label, kMaxBands> labels_{};
         juce::Path area_, region_, line_, dashes_, stripes_;
-        juce::GlyphArrangement still_text_, legend_text_, help_text_, tag_text_;
-        float tag_width_{0.f};
+        LabelPlaces places_;
+        juce::GlyphArrangement still_text_, legend_text_, help_text_, hint_text_, tag_text_;
+        juce::Rectangle<float> legend_box_, help_box_, hint_box_, tag_box_;
         std::array<float, 4> legend_x_{};
+        /** everything that moves with the sound is below this y */
+        float highest_{0.f};
 
         void updateHeights();
 
         void updateStillText();
 
         void updateTag();
+
+        /** the texts of the labels and their places */
+        void updateLabels();
+
+        /** find out what is highest now, and paint again from there down, or from where it was before */
+        void repaintSound();
 
         /** make the outline from the baseline up to a line */
         void makeArea(const Heights& heights);
@@ -149,7 +177,9 @@ namespace zlpanel::sound {
 
         void paintTag(juce::Graphics& g) const;
 
-        void updateLabel(size_t band, float pixels);
+        void updateLabelText(size_t band);
+
+        void updateLabelImage(size_t band, float pixels);
 
         [[nodiscard]] static bool isUp(const FrameBand& band);
 

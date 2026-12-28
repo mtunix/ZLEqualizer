@@ -312,10 +312,17 @@ namespace {
             const std::array<BandDot, 3> dots{{{100.f, 100.f, true}, {120.f, 100.f, true}, {111.f, 100.f, false}}};
             expectEquals(findDotAt(109.f, 100.f, {}, dots), 0);
             expectEquals(findDotAt(111.f, 100.f, {}, dots), 1);
-            expectEquals(findDotAt(110.f, 100.f, {}, dots), 0);
+            expectEquals(findDotAt(110.f, 100.f, {}, dots), 1);
             expectEquals(findDotAt(100.f, 122.f, {}, dots), kNoBand);
             expectEquals(findDotAt(100.f, 121.9f, {}, dots), 0);
             expectEquals(findDotAt(100.f, 140.f, {2560.f, 1600.f}, dots), 0);
+
+            beginTest("Dots that cover each other: the one that is seen, which is painted last");
+            const std::array<BandDot, 3> stack{{{100.f, 100.f, true}, {100.f, 100.f, true}, {106.f, 100.f, true}}};
+            expectEquals(findDotAt(98.f, 100.f, {}, stack), 2);
+            expectEquals(findDotAt(93.f, 100.f, {}, stack), 1);
+            expectEquals(findDotAt(85.f, 100.f, {}, stack), 1);
+            expectEquals(findDotAt(115.f, 100.f, {}, stack), 2);
 
             beginTest("A band that is off has a dot, but no colour");
             auto bands = kStart;

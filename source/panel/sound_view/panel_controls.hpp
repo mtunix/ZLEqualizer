@@ -193,9 +193,9 @@ namespace zlpanel::sound {
     /**
      * a slider that moves with the pointer instead of jumping to it; it goes sideways, five times finer with Shift
      *
-     * It works on positions from 0 to 1. The owner says what they mean.
+     * It works on positions from 0 to 1. The owner says what they mean. onDragEnd always follows onDragBegin.
      */
-    class PanelSlider final : public juce::Component {
+    class PanelSlider final : public juce::Component, public juce::SettableTooltipClient, private juce::Timer {
     public:
         /** what screen readers need */
         struct Access {
@@ -211,6 +211,7 @@ namespace zlpanel::sound {
         std::function<void(double)> onMove;
         /** -1 or 1 */
         std::function<void(int)> onKeyStep;
+        std::function<void()> onDoubleClick;
 
         explicit PanelSlider(Access access) :
             access_(std::move(access)) {
@@ -253,6 +254,7 @@ namespace zlpanel::sound {
         void endDrag() {
             const auto was_moving = isDragging();
             drag_ = Drag::kNone;
+            stopTimer();
             if (was_moving) {
                 juce::NullCheckedInvocation::invoke(onDragEnd);
             }
@@ -281,10 +283,15 @@ namespace zlpanel::sound {
                 drag_ = Drag::kReady;
                 drag_x_ = e.position.x;
                 drag_position_ = position_;
+                checks_without_button_ = 0;
+                startTimer(50);
             }
         }
 
         void mouseDrag(const juce::MouseEvent& e) override {
+            if (drag_ != Drag::kNone && InputState::get().isAnotherButtonDown()) {
+                endDrag();
+            }
             const auto distance = e.position.x - drag_x_;
             if (drag_ == Drag::kNone || juce::exactlyEqual(distance, 0.f)) {
                 return;
@@ -305,6 +312,12 @@ namespace zlpanel::sound {
         }
 
         void mouseUp(const juce::MouseEvent&) override { endDrag(); }
+
+        void mouseDoubleClick(const juce::MouseEvent& e) override {
+            if (!e.mods.isPopupMenu() && isEnabled()) {
+                juce::NullCheckedInvocation::invoke(onDoubleClick);
+            }
+        }
 
         bool keyPressed(const juce::KeyPress& key) override {
             if (key.getModifiers().isAnyModifierKeyDown() || !isEnabled()) {
@@ -354,6 +367,17 @@ namespace zlpanel::sound {
         Drag drag_{Drag::kNone};
         float drag_x_{0.f};
         double drag_position_{0.0};
+        int checks_without_button_{0};
+
+        /** in case the system never says that the mouse went up; the event may be a little late */
+        void timerCallback() override {
+            const auto& input = InputState::get();
+            checks_without_button_ = input.getMouseButtons().isLeftButtonDown() ? 0 : checks_without_button_ + 1;
+            if (checks_without_button_ > 1 || input.isAnotherButtonDown() || !isShowing()
+                || isCurrentlyBlockedByAnotherModalComponent()) {
+                endDrag();
+            }
+        }
 
         std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override {
             return std::make_unique<juce::AccessibilityHandler>(
@@ -374,6 +398,8 @@ namespace zlpanel::sound {
         std::function<void(const juce::String&)> onType;
         /** Return or Escape was pressed, so the keyboard focus should go elsewhere */
         std::function<void()> onLeave;
+        /** without it, a double-click selects a word as usual */
+        std::function<void()> onDoubleClick;
 
         NumberBox() {
             setMultiLine(false);
@@ -414,15 +440,12 @@ namespace zlpanel::sound {
         void finish(const bool take) {
             const auto text = getText();
             const auto changed = text != start_;
-            start_ = shown_;
+            rest();
             if (changed && take) {
+                // the owner may end typing again because of this, and then there is nothing left to take
                 juce::NullCheckedInvocation::invoke(onType, text);
+                rest();
             }
-            start_ = shown_;
-            if (getText() != shown_) {
-                setText(shown_, false);
-            }
-            showTypedText(false);
         }
 
         /** the text at rest is drawn here, because the font of the editor has no minus sign */
@@ -444,6 +467,16 @@ namespace zlpanel::sound {
                 return true;
             }
             return juce::TextEditor::keyPressed(key);
+        }
+
+        void mouseDoubleClick(const juce::MouseEvent& e) override {
+            if (onDoubleClick == nullptr) {
+                juce::TextEditor::mouseDoubleClick(e);
+            } else if (!e.mods.isPopupMenu() && isEnabled()) {
+                finish(false);
+                juce::NullCheckedInvocation::invoke(onLeave);
+                onDoubleClick();
+            }
         }
 
         void focusGained(const FocusChangeType cause) override {
@@ -470,6 +503,17 @@ namespace zlpanel::sound {
         float unit_{1.f};
         bool is_typed_text_shown_{false};
 
+        /** show the value again, as if nothing had been typed */
+        void rest() {
+            start_ = shown_;
+            if (getText() != shown_) {
+                setText(shown_, false);
+            }
+            // the editor draws selected text in a colour of its own, over the text drawn here
+            setHighlightedRegion({});
+            showTypedText(false);
+        }
+
         void showTypedText(const bool shown) {
             if (shown != is_typed_text_shown_) {
                 is_typed_text_shown_ = shown;
@@ -486,6 +530,9 @@ namespace zlpanel::sound {
             setColour(juce::ComboBox::textColourId, look::kText);
             setColour(juce::PopupMenu::backgroundColourId, look::kButton);
             setColour(juce::PopupMenu::textColourId, look::kText);
+            setColour(juce::TooltipWindow::backgroundColourId, look::kButton);
+            setColour(juce::TooltipWindow::outlineColourId, look::kPanelOutline);
+            setColour(juce::TooltipWindow::textColourId, look::kText);
         }
 
         void setUnit(const float unit) { unit_ = unit; }

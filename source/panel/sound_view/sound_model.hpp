@@ -87,13 +87,21 @@ namespace zlpanel::sound {
         // so few samples are read at once, or the end of the sound would come in ever smaller pieces
         static constexpr int kSmallRead = 256;
 
-        // the top of the range is chosen so that the loudest part of the before line is here, as in the mock
-        static constexpr float kPeakLevel = .79f;
+        // the top of the range is chosen so that the loudest part of the before line is here, as in the mock,
+        // but the after line and all handles are not above that, so that there is room for their labels
+        static constexpr float kPeakLevel = .79f, kHighestLevel = .88f;
         /** the choice is made again when so many seconds of sound were heard, then it stays */
         static constexpr double kSettleSeconds = 3.0;
-        /** unless the loudest part of the line leaves this range for longer than that */
-        static constexpr float kPeakTooHigh = .93f, kPeakTooLow = .5f;
-        static constexpr double kTooHighSeconds = 2.0, kTooLowSeconds = 10.0;
+        /** unless one of the two is above this, or both are so much too low, for longer than that */
+        static constexpr float kPeakTooHigh = .93f, kHighestTooHigh = .94f, kTooLow = -.29f;
+        static constexpr double kTooHighSeconds = .6, kTooLowSeconds = 10.0;
+        /**
+         * what is learned in the last second tells early that it gets louder, before the line has come up
+         *
+         * It may be so much higher than the line, for music is not even.
+         */
+        static constexpr double kRecentSeconds = 1.0;
+        static constexpr float kRecentHigher = .06f;
 
         /** the parameters of a band as they were in the last round */
         struct Values {
@@ -132,10 +140,12 @@ namespace zlpanel::sound {
         // sound
         SoundSpectrum spectrum_;
         std::array<float, kColumns> tilt_{};
-        UsualLevel usual_;
+        UsualLevel usual_, recent_{kRecentSeconds};
         double usual_sample_rate_{0.0};
         float top_db_{SoundScale::kMockTopDb};
-        double heard_{0.0}, too_high_{0.0}, too_low_{0.0};
+        /** seconds of sound, all of them and those of this round */
+        double heard_{0.0}, heard_now_{0.0};
+        double too_high_{0.0}, too_low_{0.0};
         double since_sound_{kPlayingSeconds};
         bool playing_{false};
         std::array<float, kColumns> levels_{}, eased_{};
@@ -146,6 +156,9 @@ namespace zlpanel::sound {
         std::atomic<float>& bypass_;
         float c_gain_scale_{0.f};
         bool c_mono_{false}, original_{false};
+        /** seconds since a parameter was changed; after kEaseSeconds everything has come to rest */
+        double since_change_{0.0};
+        static constexpr double kEaseSeconds = .4;
         double c_sample_rate_{0.0};
         std::array<float, kNumPoints> ws_{};
         std::array<double, kNumBands> handle_freqs_{};
@@ -155,6 +168,8 @@ namespace zlpanel::sound {
         std::array<bool, kNumModes> used_modes_{};
         std::array<std::array<float, kColumns>, kNumBands> averaged_{};
         std::array<float, kColumns> change_{};
+        /** the change in dB when every band that is on does all it can, also while the original is heard */
+        std::array<float, kColumns> full_change_{};
 
         void run() override;
 
@@ -163,6 +178,14 @@ namespace zlpanel::sound {
         bool readSound(double seconds);
 
         void learn(double seconds, float peak);
+
+        /** the highest places of the picture, in levels */
+        struct Highest {
+            float before{0.f}, after{0.f};
+        };
+
+        /** with a line and everything the bands can do to it */
+        [[nodiscard]] Highest getHighest(const std::array<float, kColumns>& line) const;
 
         void updateRange(double seconds);
 
@@ -181,6 +204,9 @@ namespace zlpanel::sound {
         bool updateChange(float portion);
 
         [[nodiscard]] static float average(float a, float b);
+
+        /** the change of several bands together; nothing for a band without a curve */
+        void addUp(const std::array<const float*, kNumBands>& curves, std::array<float, kColumns>& change);
 
         void publish();
     };

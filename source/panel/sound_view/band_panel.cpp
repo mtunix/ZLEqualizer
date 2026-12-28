@@ -35,6 +35,8 @@ namespace zlpanel::sound {
         constexpr int kRefreshHz = 30;
         constexpr int kFadeHz = 60;
 
+        const juce::String kAutoHelp{"Double-click for Auto"};
+
         constexpr std::array kSlidersOfAll{Field::kGain, Field::kFreq, Field::kWidth};
         constexpr std::array kSlidersOfDynamic{Field::kThreshold, Field::kAttack, Field::kRelease};
 
@@ -204,6 +206,19 @@ namespace zlpanel::sound {
             refresh();
         };
         row.number->setTitle("Type " + name.toLowerCase());
+        if (field == Field::kThreshold) {
+            const auto set_auto = [this] {
+                finishTyping();
+                edit_.setThresholdAuto(band_);
+                refresh();
+            };
+            row.slider->onDoubleClick = set_auto;
+            row.number->onDoubleClick = set_auto;
+            row.slider->setTooltip(kAutoHelp);
+            row.slider->setDescription(kAutoHelp);
+            row.number->setTooltip(kAutoHelp);
+            row.number->setDescription(kAutoHelp);
+        }
         row.number->onType = [this, field](const juce::String& text) { typeValue(field, text); };
         row.number->onLeave = [this] {
             // keys go to the view again
@@ -218,7 +233,7 @@ namespace zlpanel::sound {
         if (field == Field::kThreshold && text.trim().equalsIgnoreCase("auto")) {
             edit_.setThresholdAuto(band_);
         } else if (const auto value = parseField(field, text.trim().trimCharactersAtEnd("rel"))) {
-            edit_.set(band_, field, *value);
+            edit_.type(band_, field, *value);
         }
         refresh();
     }
@@ -235,7 +250,7 @@ namespace zlpanel::sound {
         scale_ = scale;
         menu_look_.setUnit(getPanelUnit(scale_));
         if (is_open_) {
-            place_ = PanelPlace::choose(pointer, getDesignHeight(), getArea(scale_), getPanelUnit(scale_));
+            choosePlace(pointer);
             place();
         }
     }
@@ -254,9 +269,11 @@ namespace zlpanel::sound {
         band_ = band;
         values_ = values;
         is_open_ = true;
-        place_ = PanelPlace::choose(pointer, getDesignHeight(), getArea(scale_), getPanelUnit(scale_));
+        choosePlace(pointer);
         showValues();
         place();
+        tooltip_ = std::make_unique<juce::TooltipWindow>(getParentComponent());
+        tooltip_->setLookAndFeel(&menu_look_);
         opened_at_ = juce::Time::getMillisecondCounter();
         setVisible(true);
         toFront(false);
@@ -267,6 +284,8 @@ namespace zlpanel::sound {
         if (!is_open_) {
             return;
         }
+        // first, because what follows may ask to close it again
+        is_open_ = false;
         finishTyping();
         for (const auto& row : rows_) {
             row.slider->endDrag();
@@ -275,14 +294,10 @@ namespace zlpanel::sound {
         if (shape_.isPopupActive()) {
             shape_.hidePopup();
         }
-        is_open_ = false;
         stopTimer();
+        tooltip_ = nullptr;
         setVisible(false);
         juce::NullCheckedInvocation::invoke(onClose);
-    }
-
-    juce::Rectangle<float> BandPanel::getBox() const {
-        return place_.getBox(getDesignHeight());
     }
 
     bool BandPanel::isFar(const juce::Point<float> pointer) const {
@@ -311,8 +326,32 @@ namespace zlpanel::sound {
         values_ = values;
         showValues();
         if (!juce::exactlyEqual(height, getDesignHeight())) {
+            changeHeight();
             place();
         }
+    }
+
+    void BandPanel::choosePlace(const juce::Point<float> pointer) {
+        place_ = PanelPlace::choose(pointer, getDesignHeight(), getArea(scale_), getPanelUnit(scale_));
+        box_ = place_.getBox(getDesignHeight());
+        rows_near_ = false;
+    }
+
+    void BandPanel::changeHeight() {
+        const auto height = (look::kPanelHeightDynamic - look::kPanelHeight) * place_.unit;
+        if (!values_.dynamic) {
+            place_.up != rows_near_ ? box_.removeFromTop(height) : box_.removeFromBottom(height);
+            rows_near_ = false;
+            return;
+        }
+        const auto above = box_.withTop(box_.getY() - height), below = box_.withBottom(box_.getBottom() + height);
+        const auto& away = place_.up ? above : below;
+        const auto& towards = place_.up ? below : above;
+        const auto fits = [this](const juce::Rectangle<float>& box) {
+            return place_.area.expanded(.01f).contains(box);
+        };
+        rows_near_ = !fits(away) && fits(towards);
+        box_ = rows_near_ ? towards : away.constrainedWithin(place_.area);
     }
 
     void BandPanel::setHearing(const bool hearing) {
@@ -367,7 +406,7 @@ namespace zlpanel::sound {
     }
 
     void BandPanel::place() {
-        const auto box = place_.getBox(getDesignHeight());
+        const auto& box = box_;
         const auto margin = getMargin();
         const auto local = getLocalBox();
         setTransform({});
@@ -392,20 +431,6 @@ namespace zlpanel::sound {
             return group;
         };
 
-        auto buttons = take(look::kButtonHeight);
-        const auto shared = buttons.getWidth() - 2.f * kSmallGap * u;
-        const auto take_button = [&](const float part) {
-            const auto width = shared * part / 3.f;
-            const auto area = place_.left ? buttons.removeFromRight(width) : buttons.removeFromLeft(width);
-            place_.left ? buttons.removeFromRight(kSmallGap * u) : buttons.removeFromLeft(kSmallGap * u);
-            return area;
-        };
-        set(delete_, take_button(1.f));
-        set(hear_, take_button(1.3f));
-        set(on_, take_button(.7f));
-
-        sentence_area_ = take(kSentenceHeight);
-
         const auto lay_out_rows = [&](const auto& fields) {
             auto group = take(3.f * kRowHeight + 2.f * kRowGap);
             for (const auto field : fields) {
@@ -420,6 +445,23 @@ namespace zlpanel::sound {
                                     field == Field::kGain ? look::getBandColour(band_) : look::kSliderFill);
             }
         };
+        if (values_.dynamic && rows_near_) {
+            lay_out_rows(kSlidersOfDynamic);
+        }
+
+        auto buttons = take(look::kButtonHeight);
+        const auto shared = buttons.getWidth() - 2.f * kSmallGap * u;
+        const auto take_button = [&](const float part) {
+            const auto width = shared * part / 3.f;
+            const auto area = place_.left ? buttons.removeFromRight(width) : buttons.removeFromLeft(width);
+            place_.left ? buttons.removeFromRight(kSmallGap * u) : buttons.removeFromLeft(kSmallGap * u);
+            return area;
+        };
+        set(delete_, take_button(1.f));
+        set(hear_, take_button(1.3f));
+        set(on_, take_button(.7f));
+
+        sentence_area_ = take(kSentenceHeight);
         lay_out_rows(kSlidersOfAll);
 
         auto shape = take(look::kButtonHeight);
@@ -432,7 +474,7 @@ namespace zlpanel::sound {
             row.slider->setVisible(values_.dynamic);
             row.number->setVisible(values_.dynamic);
         }
-        if (values_.dynamic) {
+        if (values_.dynamic && !rows_near_) {
             lay_out_rows(kSlidersOfDynamic);
         }
         for (auto* button : std::initializer_list<PanelButton*>{&delete_, &hear_, &on_, &dynamic_}) {

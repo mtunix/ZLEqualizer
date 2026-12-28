@@ -11,13 +11,33 @@
 
 #include <algorithm>
 #include <map>
+#include <set>
 #include <vector>
 
 #include "PluginProcessor.hpp"
+#include "skipped.hpp"
 
 #include "../source/panel/sound_view/band_edit.hpp"
+#include "../source/panel/sound_view/input_state.hpp"
 
 namespace zltest {
+    /** the mouse and the keys as the test holds them, and a clock that stands still in between; as long as it exists */
+    class FakeInput final : public zlpanel::sound::InputState {
+    public:
+        juce::ModifierKeys buttons;
+        std::set<int> keys;
+        double milliseconds{1000.0};
+
+        juce::ModifierKeys getMouseButtons() const override { return buttons; }
+
+        bool isKeyDown(const juce::KeyPress& key) const override { return keys.contains(key.getKeyCode()); }
+
+        double getMilliseconds() const override { return milliseconds; }
+
+    private:
+        ScopedReplacement replacement_{*this};
+    };
+
     /** what a host hears about the parameters */
     class HostLog final : public juce::AudioProcessorListener {
     public:

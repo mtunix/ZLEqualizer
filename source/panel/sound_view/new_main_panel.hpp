@@ -28,6 +28,12 @@
 #include "top_bar.hpp"
 
 namespace zlpanel::sound {
+    /** the size of the window until the user chooses one: large enough to read, but not larger than the display */
+    [[nodiscard]] juce::Point<int> getFirstSize();
+
+    /** the same for a display with so much room */
+    [[nodiscard]] juce::Point<int> getFirstSize(juce::Rectangle<int> display);
+
     /**
      * the whole new interface, used by PluginEditor in place of zlpanel::MainPanel
      *
@@ -99,6 +105,9 @@ namespace zlpanel::sound {
 
     private:
         static constexpr int kCheckMs = 16;
+        /** the moving sound gets about 30 pictures a second; that is every second refresh of most displays */
+        static constexpr double kSoundPictureSeconds = .028;
+        static constexpr double kFullTagMs = 2000.0;
         /** the event that the button went up may be a little late, and then it still counts as a click */
         static constexpr int kChecksWithoutButton = 6;
 
@@ -122,6 +131,13 @@ namespace zlpanel::sound {
         /** a band is heard because this key is down */
         std::optional<juce::KeyPress> hear_key_;
         int checks_without_button_{0};
+        /** until then the tag says that all bands are in use */
+        double full_until_{0.0};
+        /** when the picture was brought up to date, in seconds */
+        double last_picture_{0.0};
+
+        /** the sound is the only thing that moves, so fewer pictures do */
+        [[nodiscard]] bool isOnlySoundMoving() const;
 
         void makeDots();
 
@@ -149,11 +165,16 @@ namespace zlpanel::sound {
 
         void toggleOriginal();
 
-        void addBand();
+        /** @return false if all bands are in use */
+        bool addBand();
+
+        /** the x nearest to the wanted one where a new dot does not cover another one */
+        [[nodiscard]] float findFreePlace(float wanted) const;
 
         void removeBand(size_t band);
 
-        void undo(bool redo);
+        /** also ends listening; @return false if nothing happened */
+        bool undo(bool redo);
 
         // SoundGestures::Scene
 
@@ -180,6 +201,8 @@ namespace zlpanel::sound {
         bool hearSpot(double freq) override;
 
         void endHearing() override { listening_.end(); }
+
+        void sayFull() override;
 
         void timerCallback() override { checkInput(); }
 

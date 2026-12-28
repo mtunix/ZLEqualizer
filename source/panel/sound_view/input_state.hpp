@@ -17,6 +17,9 @@ namespace zlpanel::sound {
      *
      * The system can keep back the event that a button or a key went up. So everything that lasts as long as something
      * is held asks here again and again. Tests and the snapshot tool put their own answers in its place.
+     *
+     * On macOS, JUCE has no other answer than the last events, so there a button or a key that went up unnoticed is
+     * still down here. Then only the other reasons to end something are left: the focus, the window, the next event.
      */
     class InputState {
     public:
@@ -24,9 +27,10 @@ namespace zlpanel::sound {
 
         virtual ~InputState() = default;
 
-        [[nodiscard]] virtual juce::ModifierKeys getMouseButtons() const {
-            return juce::ModifierKeys::getCurrentModifiersRealtime().withOnlyMouseButtons();
-        }
+        /** as events name them: left is the button for clicking, also if the user has exchanged the two */
+        [[nodiscard]] virtual juce::ModifierKeys getMouseButtons() const;
+
+        [[nodiscard]] static juce::ModifierKeys exchangeLeftAndRight(juce::ModifierKeys buttons);
 
         /** while a button is down, JUCE neither sends a click for another one nor names it in the event of a drag */
         [[nodiscard]] bool isAnotherButtonDown() const {

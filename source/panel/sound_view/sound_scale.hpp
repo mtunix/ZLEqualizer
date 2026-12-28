@@ -155,8 +155,8 @@ namespace zlpanel::sound {
         // dB <-> level
 
         /** the level 0..1 of a tilted dB value; everything outside of the range is cut */
-        [[nodiscard]] static float dbToLevel(const float db, const float top_db) {
-            return std::clamp((db - top_db + kRangeDb) / kRangeDb, 0.f, 1.f);
+        [[nodiscard]] static float dbToLevel(const float db, const float top_db, const float highest = 1.f) {
+            return std::clamp((db - top_db + kRangeDb) / kRangeDb, 0.f, highest);
         }
 
         [[nodiscard]] static float levelToDb(const float level, const float top_db) {

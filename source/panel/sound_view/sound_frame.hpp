@@ -59,6 +59,8 @@ namespace zlpanel::sound {
         float top_db{SoundScale::kMockTopDb};
         /** sound has arrived in the last 300 ms */
         bool playing{false};
+        /** something else than the sound moves: a band was changed, or the line goes to another place */
+        bool easing{false};
         /** the whole plugin is bypassed */
         bool original{false};
         /** false as long as before is only the flat line */

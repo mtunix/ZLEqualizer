@@ -60,6 +60,9 @@ namespace zlpanel::sound {
             virtual bool hearSpot(double freq) = 0;
 
             virtual void endHearing() = 0;
+
+            /** a new band was asked for, but all are in use; isFull() says so while the mouse is down */
+            virtual void sayFull() = 0;
         };
 
         enum class Mode {
@@ -114,6 +117,9 @@ namespace zlpanel::sound {
 
         // what goes on
 
+        /** the mouse pulls at the sound, but all bands are in use */
+        [[nodiscard]] bool isFull() const { return full_ && isActive(); }
+
         [[nodiscard]] Mode getMode() const { return mode_; }
 
         /** the mouse is down */
@@ -149,6 +155,7 @@ namespace zlpanel::sound {
         double pressed_at_{0.0};
         /** listening was refused, so it is not asked for again */
         bool refused_{false};
+        bool full_{false};
         /** the last press was neither a drag nor listening */
         bool was_click_{false};
         /** the pointer has been near to the panel, so the panel closes when it goes away */

@@ -24,11 +24,15 @@ namespace zlstate {
 
         void saveAPVTS(juce::AudioProcessorValueTreeState& apvts);
 
+        /** whether the file that was loaded has a value for a parameter, or it only has its default */
+        [[nodiscard]] bool isSaved(const juce::String& id) const;
+
     private:
         const juce::File kPath = getUserFolder();
         const juce::File kUIPath = kPath.getChildFile("ui.xml");
 
         std::mutex mutex_;
+        juce::ValueTree saved_;
 
         bool checkCreateDirectory() const;
     };

@@ -49,6 +49,7 @@ namespace {
             testPlaying();
             testHold();
             testRange();
+            testRoom();
             testMemory();
         }
 
@@ -442,6 +443,98 @@ namespace {
             rig->play(rig->makeNoise(20.0, .9f));
             expectGreaterThan(model.getFrame().top_db, top_db + 5.f);
             expectLessThan(getHighest(model.getFrame().before), .95f);
+        }
+
+        /** how high the after line and the handles are */
+        static float getHighestPoint(const SoundFrame& frame) {
+            auto highest = getHighest(frame.after);
+            for (const auto& band : frame.bands) {
+                highest = std::max(highest, band.exists ? band.level : 0.f);
+            }
+            return highest;
+        }
+
+        void testRoom() {
+            for (const auto gain : {0.f, 12.f, 24.f}) {
+                const auto what = juce::String(gain) + " dB";
+                beginTest("Loud sound after quiet sound: everything is in the picture after 2 s, with " + what);
+                const auto rig = std::make_unique<SoundRig>();
+                const auto& model = rig->model;
+                rig->setBand(0, {zldsp::filter::kPeak, 3000.f, gain, 1.f});
+                rig->play(rig->makeNoise(5.0, .003f));
+                expectLessThan(getHighestPoint(model.getFrame()), .95f, what);
+                expectGreaterThan(getHighestPoint(model.getFrame()), .7f, what);
+                auto top_db = model.getFrame().top_db;
+                auto moves = 0;
+                auto before = model.getFrame().before;
+                for (auto time = 0.0; time < 25.0; time += .05) {
+                    rig->play(rig->makeNoise(.05, .9f));
+                    const auto& frame = model.getFrame();
+                    if (time > 2.0) {
+                        expectLessThan(getHighestPoint(frame), .97f, what + " after " + juce::String(time, 2) + " s");
+                    }
+                    // it glides, and does not go to and fro
+                    expectLessThan(getDistance(frame.before, before), .12f, what);
+                    before = frame.before;
+                    expectGreaterOrEqual(frame.top_db, top_db, what);
+                    moves += frame.top_db > top_db ? 1 : 0;
+                    top_db = frame.top_db;
+                }
+                logMessage(what + ": the range moved " + juce::String(moves) + " times");
+                expect(moves >= 1 && moves <= 4, what + ": " + juce::String(moves));
+                expectGreaterThan(getHighestPoint(model.getFrame()), .7f, what);
+
+                beginTest("Then it stays, and comes down when it is quiet for long, with " + what);
+                rig->play(rig->makeNoise(5.0, .003f));
+                expectEquals(model.getFrame().top_db, top_db, what);
+                rig->play(rig->makeNoise(60.0, .003f));
+                expectLessThan(model.getFrame().top_db, top_db - 20.f, what);
+                expectLessThan(getHighestPoint(model.getFrame()), .95f, what);
+            }
+
+            beginTest("Sound that changes all the time does not move the range all the time");
+            {
+                const auto rig = std::make_unique<SoundRig>();
+                rig->setBand(0, {zldsp::filter::kPeak, 3000.f, 12.f, 1.f});
+                rig->play(rig->makeNoise(6.0, .3f));
+                auto top_db = rig->model.getFrame().top_db;
+                auto moves = 0;
+                for (int i = 0; i < 40; ++i) {
+                    rig->play(rig->makeNoise(.4, i % 2 == 0 ? .05f : .5f));
+                    moves += std::abs(rig->model.getFrame().top_db - top_db) > .01f ? 1 : 0;
+                    top_db = rig->model.getFrame().top_db;
+                }
+                expect(moves <= 2, juce::String(moves));
+            }
+
+            beginTest("A band that is pulled over the top while held: nothing moves before it is let go");
+            for (const auto playing : {true, false}) {
+                const auto what = juce::String(playing ? "playing" : "stopped");
+                const auto rig = std::make_unique<SoundRig>();
+                const auto& model = rig->model;
+                rig->setBand(0, {zldsp::filter::kPeak, 3000.f, 0.f, 1.f});
+                rig->play(rig->makeNoise(5.0, .3f));
+                rig->model.setHeld(true);
+                rig->play(rig->makeNoise(.1, .3f));
+                const auto before = model.getFrame().before;
+                const auto top_db = model.getFrame().top_db;
+                rig->set(zlp::PGain::kID, 0, 24.f);
+                const auto go = [&](const double seconds) {
+                    if (playing) {
+                        rig->play(rig->makeNoise(seconds, .3f));
+                    } else {
+                        rig->wait(seconds);
+                    }
+                };
+                go(4.0);
+                expect(model.getFrame().before == before, what);
+                expectEquals(model.getFrame().top_db, top_db, what);
+                expectGreaterThan(getHighestPoint(model.getFrame()), 1.f, what);
+                rig->model.setHeld(false);
+                go(1.0);
+                expectLessThan(getHighestPoint(model.getFrame()), .95f, what);
+                expectGreaterThan(model.getFrame().top_db, top_db + 5.f, what);
+            }
         }
 
         void testMemory() {

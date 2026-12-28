@@ -138,14 +138,21 @@ namespace zlpanel::sound {
         bool exists{false};
     };
 
-    /** the band whose dot is nearest to a point and in reach of it, or kNoBand; dots are in band order */
+    /**
+     * the band whose dot is at a point, or kNoBand; dots are in band order
+     *
+     * Dots are painted in this order, so where they cover each other the last one is seen, and the last one is found.
+     * Beside all dots it is the nearest in reach.
+     */
     [[nodiscard]] inline int findDotAt(const float x, const float y, const SoundScale& scale,
                                        const std::span<const BandDot> dots) {
         auto found = kNoBand;
+        const auto radius = (look::kDotRadius + look::kDotOutlineWidth * .5f) * scale.getUnit();
         auto nearest = look::kDotReach * scale.getUnit();
         for (size_t band = 0; band < dots.size(); ++band) {
-            const auto distance = std::hypot(dots[band].x - x, dots[band].y - y);
-            if (dots[band].exists && distance < nearest) {
+            // everywhere on a dot is equally near
+            const auto distance = std::max(std::hypot(dots[band].x - x, dots[band].y - y), radius);
+            if (dots[band].exists && (distance < nearest || (found != kNoBand && distance <= nearest))) {
                 nearest = distance;
                 found = static_cast<int>(band);
             }

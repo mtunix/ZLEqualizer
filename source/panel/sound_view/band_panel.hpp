@@ -85,7 +85,7 @@ namespace zlpanel::sound {
         [[nodiscard]] size_t getBand() const { return band_; }
 
         /** what one sees, in the coordinates of the parent */
-        [[nodiscard]] juce::Rectangle<float> getBox() const;
+        [[nodiscard]] juce::Rectangle<float> getBox() const { return box_; }
 
         [[nodiscard]] const PanelPlace& getPlace() const { return place_; }
 
@@ -100,6 +100,9 @@ namespace zlpanel::sound {
 
         /** show Hold to hear as pressed, when the owner starts hearing with a key */
         void setHearing(bool hearing);
+
+        /** while the original is heard, this band cannot be */
+        void setOriginal(const bool original) { hear_.setEnabled(!original); }
 
         /** let go of Hold to hear, although the mouse or the key is still down */
         void stopHearing() { hear_.release(); }
@@ -137,6 +140,9 @@ namespace zlpanel::sound {
         bool is_open_{false}, reduced_motion_{false}, is_ring_visible_{false};
         SoundScale scale_;
         PanelPlace place_;
+        /** what one sees; the rows that come and go may be on the near side of the others, where there is room */
+        juce::Rectangle<float> box_;
+        bool rows_near_{false};
         BandValues values_;
         PanelMenuLook menu_look_;
         PanelButton delete_{"Delete"}, on_{"On"}, dynamic_{"Only when too loud"};
@@ -146,6 +152,8 @@ namespace zlpanel::sound {
         juce::Rectangle<float> sentence_area_;
         juce::uint32 opened_at_{0};
         juce::Image shadow_;
+        /** only while it is open */
+        std::unique_ptr<juce::TooltipWindow> tooltip_;
         juce::SharedResourcePointer<SoundFont> font_;
 
         [[nodiscard]] float getDesignHeight() const;
@@ -162,6 +170,12 @@ namespace zlpanel::sound {
         void showValues();
 
         void place();
+
+        /** choose the side of the pointer and the place anew */
+        void choosePlace(juce::Point<float> pointer);
+
+        /** make room for more rows or take it away; the others stay where they are, if it fits */
+        void changeHeight();
 
         void layOut();
 

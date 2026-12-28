@@ -23,6 +23,8 @@ These came from trying about 28 mocks. Do not undo them without asking.
 - Top bar 56 px, `#1b2229`: name on the left, Add band in the middle, Original, Undo, Redo on the right.
 - Below it the sound, full width, down to y = 762. Frequency numbers under it: 50 100 200 500 1k 2k 5k 10k.
 - Legend at the top left of the sound: Before, After, Taken away, Added. One line of help beside it until the first edit.
+  While Original is on, that place says "Original is on. Changes are not heard."
+- The first window is 1000×625, or smaller if the display is. After that it has the size the user gave it.
 - Font Figtree 400/500/600, 14 px. Numbers in equal-width digits.
 
 | Use | Colour |
@@ -49,6 +51,7 @@ Buttons are 32 px high with 8 px corners.
   (fourth power of the 0..1 level), smoothed over ±7 of 520 columns.
 - **After** = before + the EQ's gain at that frequency right now. Changes ease in with `1 − exp(−22·dt)`.
 - **Playing**: the level of this moment moves under the after line, never above it.
+- **There is room for the after line, too**: neither it nor a handle stays above the picture. See PLAN.md, *The usual level*.
 
 ### Colouring the change
 
@@ -65,6 +68,9 @@ gain squared, divided by the sum of those squares. The column's colour is the ba
 - A white arrow from before to after, when the change is at least 1.5 dB.
 - A label above boosts and below cuts: "−9 dB" in the band's colour, then a word for the place ("Boxy").
   Cut filters say "Below 38 Hz / removed". Labels move apart rather than overlap.
+- **A label never leaves the picture** or goes into the frequency numbers, and it keeps off the legend, the help, the open panel and
+  other labels wherever there is a place for that. Where there is no room on its side of the dot, it goes to the other side or beside
+  the dot. Only when the panel covers the dot itself may it cover the label, too.
 - A dynamic band while playing says "waiting", or "now −7.5 dB". Its handle is at alpha 0.6 while waiting.
 - Switched-off bands: handle at 0.5. While Original is on: handles at 0.35, no labels, no change drawn.
 
@@ -73,7 +79,8 @@ Harsh below 5 k, Sharp S below 9 k, Air above.
 
 ## Doing things
 
-What the pointer is on: a dot within 22 px wins. Otherwise the coloured area (±4 px, and only where the
+What the pointer is on: a dot within 22 px wins; where dots cover each other, the one on top.
+Otherwise the coloured area (±4 px, and only where the
 change is at least 8 px tall) belongs to the band with the largest share there. Otherwise empty sound.
 
 | Action | On a dot or colour | On empty sound |
@@ -85,7 +92,15 @@ change is at least 8 px tall) belongs to the band with the largest share there. 
 | Hold still | After 380 ms: hear only that band's range | After 280 ms: hear only that spot; moving sideways sweeps it |
 | Wheel, panel open | Width | Width |
 
-Letting go after a drag opens the panel there. Letting go after listening returns to the full sound at once; after hearing
+When all bands are in use, pulling and double-clicking say so in the tag: "All 24 bands are in use".
+The tag goes below the pointer where it would cover the legend or the help.
+
+Hearing a band or a spot fades in and out in 20 ms, and so does the way from one to the other. Original fades in 10 ms. What the host
+renders offline never contains what is being listened to.
+
+Add band makes a band at 1 kHz, or if a dot is there, at the nearest place where its dot does not cover another one.
+
+Letting go after a drag opens the panel there. Letting go after listening returns to the full sound; after hearing
 a band, its panel opens too, as after a click.
 
 - The band moves relative to where it was taken, so it does not jump to the pointer. Low and high shelves move twice as far in
@@ -109,9 +124,14 @@ From the pointer outwards:
 
 1. Delete, Hold to hear, On/Off
 2. The change in words, in the band's colour: "Boxy: 9.0 dB quieter", with ", when too loud" for a dynamic band
-3. Gain, Frequency, Width: slider and a number that can be typed. "2.5k", "−6" and "0,7" all work; nonsense is ignored
+3. Gain, Frequency, Width: slider and a number that can be typed. "2.5k", "−6", "0,7" and "1,000 Hz" all work; nonsense is ignored.
+   A frequency can be typed from 10 Hz to 20 kHz; outside of the picture the dot stays at the edge
 4. Shape (Bell, Low shelf, High shelf, Low cut, High cut), and Only when too loud
-5. With Only when too loud: Threshold, Attack, Release
+5. With Only when too loud: Threshold, Attack, Release. A double-click on the threshold makes it automatic again; its tooltip says so
+
+When rows are added, everything else stays where it is, so Only when too loud stays under the pointer: the new rows go to the
+far side, or to the near side if only there is room. Switching Only when too loud off and on again brings back its settings, for as
+long as the plugin is loaded.
 
 Each drag, typed value or click is one undo step.
 
@@ -123,7 +143,7 @@ Each drag, typed value or click is one undo step.
 - A panel opened by Add band waits until the pointer has been near it once. In the mock it closes at the first move, because the
   button is more than 150 px away.
 - After a band is deleted none is chosen, so pressing Delete again does not delete another.
-- Nothing can be heard alone while Original is on.
+- Nothing can be heard alone while Original is on; Hold to hear is disabled then.
 - **24 bands**, not 8. Colours repeat after eight.
 - The mock knows its whole loop in advance. The plugin has to learn the usual level as sound arrives; see PLAN.md.
 - The mock's filters are 12 dB per octave. The engine offers 6 to 96.

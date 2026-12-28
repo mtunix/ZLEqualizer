@@ -152,7 +152,13 @@ namespace {
                 while (f.edit.canUndo()) {
                     f.edit.undo();
                 }
-                expect(f.readAll() == before, "round " + juce::String(round));
+                const auto after = f.readAll();
+                auto farthest = 0.f;
+                for (size_t i = 0; i < before.size(); ++i) {
+                    farthest = std::max(farthest, std::abs(after[i] - before[i]));
+                }
+                // a parameter keeps the value in its own unit, so writing what was read can change the last digit
+                expect(farthest < 3e-7f, "round " + juce::String(round) + " is wrong by " + juce::String(farthest, 10));
             }
         }
 

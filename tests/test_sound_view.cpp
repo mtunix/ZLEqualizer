@@ -43,6 +43,9 @@ namespace {
             testPainting();
             testState();
             testLabels();
+            testLabelPlaces();
+            testTagPlace();
+            testHint();
         }
 
     private:
@@ -274,6 +277,149 @@ namespace {
             const auto place = juce::Rectangle<float>(100.f, 36.f).withCentre({first.x, first.y + 34.f});
             expectGreaterThan(count(both, place, look::getBandColour(0)), 40);
             expectGreaterThan(count(both, place.translated(0.f, 40.f), look::getBandColour(1)), 40);
+        }
+
+        /** every band that is on has a label that can be read */
+        void expectLabels(const Screen& screen, const juce::String& what, const bool alone = true) {
+            const auto& view = screen.view;
+            const auto& scale = view.getScale();
+            const auto text = std::max(scale.getUnit(), look::kTextMinUnit);
+            const auto area = juce::Rectangle<float>::leftTopRightBottom(
+                0.f, scale.getPlotTop(), scale.getWidth(), scale.getBaseline());
+            for (size_t band = 0; band < kMaxBands; ++band) {
+                const auto& info = view.getFrame().bands[band];
+                if (!info.exists || !info.on) {
+                    expect(view.getLabelBox(band).isEmpty(), what);
+                    continue;
+                }
+                const auto box = view.getLabelBox(band);
+                const auto name = what + ", band " + juce::String(static_cast<int>(band)) + " at " + box.toString();
+                expect(box.getHeight() >= 36.f * text && box.getWidth() >= 70.f * text, name);
+                // the space beside the text may be outside
+                expect(area.contains(box.reduced(.5f * look::kLabelSpace * text, 0.f)), name);
+                expect(!box.intersects(view.getLegendBox()) && !box.intersects(view.getHelpBox()), name);
+                expect(!box.intersects(view.getState().covered), name);
+                const auto& dot = view.getDots()[band];
+                expectLessThan(box.getConstrainedPoint({dot.x, dot.y}).getDistanceFrom({dot.x, dot.y}),
+                               // a small window may be full with the panel
+                               (scale.getHeight() < 400.f ? 300.f : 150.f) * text, name);
+                if (alone) {
+                    const auto radius = look::kDotRadius * scale.getUnit();
+                    expect(!box.intersects(juce::Rectangle<float>(2.f * radius, 2.f * radius)
+                                               .withCentre({dot.x, dot.y})), name);
+                }
+                for (size_t other = 0; other < band; ++other) {
+                    expect(!box.intersects(view.getLabelBox(other)), name);
+                }
+            }
+        }
+
+        void testLabelPlaces() {
+            using namespace zldsp::filter;
+            for (const auto& [width, height] : {std::pair{1280, 800}, {1000, 625}, {600, 345}, {2560, 1600}}) {
+                const auto size = juce::String(width) + "x" + juce::String(height);
+
+                beginTest("A label stays in the picture and off all other text, at " + size);
+                for (const auto freq : {28.f, 45.f, 90.f, 300.f, 1000.f, 4000.f, 11000.f, 19000.f}) {
+                    for (const auto gain : {-24.f, -12.f, -6.f, 3.f, 12.f, 20.f, 24.f}) {
+                        const auto what = size + ", " + juce::String(freq) + " Hz, " + juce::String(gain) + " dB";
+                        expectLabels(Screen({{kPeak, freq, gain, 1.f}}, width, height), what);
+                        // both together are over the top or below the bottom
+                        expectLabels(Screen({{kPeak, freq, gain, 1.f}, {kPeak, freq, gain, 1.f}}, width, height),
+                                     what + " twice", false);
+                    }
+                }
+
+                beginTest("Also beside the open panel, at " + size);
+                for (const auto freq : {28.f, 60.f, 400.f, 9000.f, 19000.f}) {
+                    for (const auto gain : {-20.f, 6.f, 22.f}) {
+                        for (const auto left : {false, true}) {
+                            Screen screen({{kPeak, freq, gain, 1.f}}, width, height);
+                            const auto dot = screen.view.getDots()[0];
+                            const auto unit = std::max(screen.view.getScale().getUnit(), .75f);
+                            ViewState state;
+                            state.selected = 0;
+                            state.covered = juce::Rectangle<float>(316.f * unit, 226.f * unit).withPosition(
+                                left ? dot.x - 340.f * unit : dot.x + 24.f * unit, dot.y - 28.f * unit);
+                            if (state.covered.getX() < 0.f
+                                || state.covered.getRight() > screen.view.getScale().getWidth()) {
+                                continue;
+                            }
+                            state.covered = state.covered.constrainedWithin(
+                                screen.view.getLocalBounds().toFloat().withTrimmedTop(56.f * unit));
+                            screen.view.setState(state);
+                            expectLabels(screen, size + ", panel, " + juce::String(freq) + " Hz, "
+                                             + juce::String(gain) + " dB");
+                        }
+                    }
+                }
+            }
+
+            beginTest("Bands without a change use both sides");
+            {
+                const Screen flat({{kPeak, 1000.f, 0.f, 1.f}, {kPeak, 1300.f, 0.f, 1.f}});
+                expectLabels(flat, "flat");
+                expect(flat.view.getLabelBox(0).getY() > flat.view.getDots()[0].y);
+                expect(flat.view.getLabelBox(1).getBottom() < flat.view.getDots()[1].y);
+            }
+
+            beginTest("Labels do not jump to and fro when the sound moves a little");
+            Screen screen({{kPeak, 500.f, 6.f, 1.f}, {kPeak, 620.f, 6.f, 1.f}, {kPeak, 700.f, -6.f, 1.f}});
+            auto jumps = 0;
+            auto last = screen.view.getLabelBox(1);
+            for (int i = 0; i < 40; ++i) {
+                screen.rig->set(zlp::PGain::kID, 1, 6.f + (i % 2 == 0 ? .1f : -.1f));
+                screen.rig->model.update(1.0);
+                screen.view.refresh();
+                const auto box = screen.view.getLabelBox(1);
+                jumps += box.getCentre().getDistanceFrom(last.getCentre()) > 10.f ? 1 : 0;
+                last = box;
+            }
+            expect(jumps <= 1, juce::String(jumps));
+        }
+
+        void testTagPlace() {
+            beginTest("The tag covers neither the legend nor the line of help");
+            for (const auto& [width, height] : {std::pair{1280, 800}, {600, 345}}) {
+                Screen screen(zltest::getStartBands(), width, height);
+                auto& view = screen.view;
+                const auto w = static_cast<float>(width), h = static_cast<float>(height);
+                expect(!view.getLegendBox().isEmpty());
+                for (const auto original : {false, true}) {
+                    for (auto x = 1.f; x < w; x += 23.f) {
+                        for (auto y = view.getScale().getPlotTop(); y < h; y += 7.f) {
+                            ViewState state;
+                            state.original = original;
+                            state.pointer = {x, y};
+                            state.tag = "Harsh: 4.0 dB louder at 2.6 kHz";
+                            view.setState(state);
+                            const auto box = view.getTagBox();
+                            const auto what = juce::String(x) + ", " + juce::String(y);
+                            expect(!box.isEmpty() && juce::Rectangle<float>(w, h).contains(box), what);
+                            expect(!box.intersects(view.getLegendBox()), what);
+                            expect(!box.intersects(view.getHelpBox()), what);
+                        }
+                    }
+                }
+            }
+        }
+
+        void testHint() {
+            beginTest("Original says that changes are not heard, at every size");
+            for (const auto& [width, height] : {std::pair{1280, 800}, {1000, 625}, {600, 345}, {600, 1200}}) {
+                Screen screen(zltest::getStartBands(), width, height);
+                auto& view = screen.view;
+                ViewState state;
+                state.show_help = false;
+                view.setState(state);
+                expect(view.getHelpBox().isEmpty());
+                state.original = true;
+                view.setState(state);
+                const auto box = view.getHelpBox();
+                expect(!box.isEmpty() && view.getLocalBounds().toFloat().contains(box));
+                expect(!box.intersects(view.getLegendBox()));
+                expectGreaterThan(count(takePicture(view), box, look::kText), 10);
+            }
         }
     };
 

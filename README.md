@@ -6,11 +6,11 @@
 [ZL Equalizer 2](https://github.com/ZL-Audio/ZLEqualizer) by ZL Audio, and it is not made, endorsed or supported by ZL Audio.
 If you want an equalizer to use today, get ZL Equalizer 2 from [their releases](https://github.com/ZL-Audio/ZLEqualizer/releases).
 
-The aim of the fork is a new interface that draws the equalizer on the sound itself, on ZL Equalizer 2's unchanged audio engine.
+The aim of the fork is a new interface that draws the equalizer on the sound itself, on ZL Equalizer 2's audio engine. The sound stays the same.
 What it will look like, how it is built and how far it is: [docs/new-interface](docs/new-interface/README.md).
 
 - The name, the plugin codes and the icon are placeholders and will change. Do not use a build in a project you want to open again later.
-- There are no releases. You can build it yourself, see below. The old interface is shown unless you turn the new one on.
+- There are no releases. You can build it yourself, see below. You get the new interface unless you turn it off.
 - It has its own IDs and its own settings folder, so it can sit beside an installed ZL Equalizer 2.
 - Please report problems with this fork here, not to ZL Audio.
 - [CHANGELOG.md](CHANGELOG.md) is the changelog of ZL Equalizer 2, up to the version this fork is based on.

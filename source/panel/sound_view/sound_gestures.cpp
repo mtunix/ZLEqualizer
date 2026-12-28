@@ -58,7 +58,7 @@ namespace zlpanel::sound {
         pointer_ = point;
         start_ = point;
         pressed_at_ = milliseconds;
-        refused_ = was_click_ = false;
+        refused_ = was_click_ = full_ = false;
         band_ = scene_.findBandAt(point);
         if (band_ != kNoBand) {
             selected_ = band_;
@@ -89,7 +89,14 @@ namespace zlpanel::sound {
         case Mode::kPressedSound:
         case Mode::kHearingSpot: {
             const auto distance = mode_ == Mode::kHearingSpot ? look::kPullStartListening : look::kPullStart;
-            if (std::abs(point.y - start_.y) >= distance * unit && edit_.findFreeBand()) {
+            const auto is_pulled = std::abs(point.y - start_.y) >= distance * unit;
+            full_ = is_pulled && !edit_.findFreeBand();
+            if (full_ && mode_ == Mode::kPressedSound) {
+                // it was not meant to be listening
+                refused_ = true;
+                scene_.sayFull();
+            }
+            if (is_pulled && !full_) {
                 pullBand(point);
             } else if (mode_ == Mode::kHearingSpot && !scene_.hearSpot(getFreqAt(point))) {
                 cancel();
@@ -125,7 +132,9 @@ namespace zlpanel::sound {
 
     void SoundGestures::doubleClick(const Point point) {
         if (was_click_ && !isActive() && scene_.findDotAt(point) == kNoBand) {
-            addBand(getFreqAt(point), point);
+            if (!addBand(getFreqAt(point), point)) {
+                scene_.sayFull();
+            }
         }
         was_click_ = false;
     }
@@ -245,6 +254,9 @@ namespace zlpanel::sound {
     }
 
     bool SoundGestures::addBand(const double freq, const Point point) {
+        if (!edit_.findFreeBand()) {
+            return false;
+        }
         cancel();
         scene_.hidePanel();
         const auto band = edit_.create({freq});

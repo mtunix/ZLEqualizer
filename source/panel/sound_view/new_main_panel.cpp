@@ -23,6 +23,25 @@ namespace zlpanel::sound {
         constexpr double kKeyOctaves = 1.0 / 24.0;
     }
 
+    juce::Point<int> getFirstSize(const juce::Rectangle<int> display) {
+        constexpr juce::Point size(1000, 625);
+        if (display.isEmpty()) {
+            return size;
+        }
+        // some room for the frame of the window and the host's own controls
+        const auto scale = std::min({1.f, static_cast<float>(display.getWidth()) * .9f / static_cast<float>(size.x),
+                                     static_cast<float>(display.getHeight()) * .8f / static_cast<float>(size.y)});
+        return {juce::jmax(juce::roundToInt(static_cast<float>(size.x) * scale),
+                           static_cast<int>(zlstate::PWindowW::kMinV)),
+                juce::jmax(juce::roundToInt(static_cast<float>(size.y) * scale),
+                           static_cast<int>(zlstate::PWindowH::kMinV))};
+    }
+
+    juce::Point<int> getFirstSize() {
+        const auto* display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
+        return getFirstSize(display == nullptr ? juce::Rectangle<int>() : display->userBounds.toNearestInt());
+    }
+
     NewMainPanel::NewMainPanel(PluginProcessor& p, zlgui::UIState& base) :
         base_(base),
         original_(*p.parameters_.getParameter(zlp::PBypass::kID)),
@@ -110,14 +129,23 @@ namespace zlpanel::sound {
     }
 
     void NewMainPanel::repaintCallBack(const double time_stamp) {
-        juce::ignoreUnused(time_stamp);
         // the host can turn Original on or take the band away at any time
         if (listening_.isActive() && isListeningForbidden()) {
             endListening();
         }
+        const auto seconds = time_stamp - last_picture_;
+        if (seconds > 0.0 && seconds < kSoundPictureSeconds && isOnlySoundMoving()) {
+            return;
+        }
+        last_picture_ = time_stamp;
         view_.refresh();
         showState();
         model_.wake();
+    }
+
+    bool NewMainPanel::isOnlySoundMoving() const {
+        const auto& frame = view_.getFrame();
+        return frame.playing && !frame.easing && !gestures_.isActive() && !panel_.isBusy();
     }
 
     // what is on the screen
@@ -174,11 +202,12 @@ namespace zlpanel::sound {
         }
         if (panel_.isOpen()) {
             state.covered = panel_.getBox();
-            state.covered_left = panel_.getPlace().left;
         } else if (pointer) {
             state.pointer = *pointer;
             state.tag_light = mode == Mode::kDragging || mode == Mode::kHearingSpot;
-            if (under != kNoBand) {
+            if (gestures_.isFull() || InputState::get().getMilliseconds() < full_until_) {
+                state.tag = "All " + juce::String(zlp::kBandNum) + " bands are in use";
+            } else if (under != kNoBand) {
                 state.tag = getTag(edit_.read(static_cast<size_t>(under)));
             } else {
                 const auto freq = gestures_.getFreqAt(*pointer);
@@ -187,12 +216,14 @@ namespace zlpanel::sound {
         }
         const auto can_undo = edit_.canUndo() || mode == Mode::kDragging, can_redo = edit_.canRedo();
         state.show_help = !gestures_.isUsed() && !can_undo && !can_redo;
+        state.original = isOriginal();
         view_.setState(state);
         view_.setHeld(gestures_.isActive() || panel_.isOpen() || listening_.isActive());
         setMouseCursor(under != kNoBand ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::CrosshairCursor);
 
         top_bar_.setState({edit_.findFreeBand().has_value(), isOriginal(), can_undo, can_redo});
         panel_.setHearing(hear_key_.has_value());
+        panel_.setOriginal(isOriginal());
         showDots();
     }
 
@@ -225,6 +256,7 @@ namespace zlpanel::sound {
             panel_.finishTyping();
             return;
         }
+        full_until_ = 0.0;
         gestures_.press(e.position, InputState::get().getMilliseconds());
         checks_without_button_ = 0;
         startChecking();
@@ -276,6 +308,11 @@ namespace zlpanel::sound {
 
     void NewMainPanel::showPanel(const size_t band, const juce::Point<float> point) {
         panel_.open(band, point);
+    }
+
+    void NewMainPanel::sayFull() {
+        full_until_ = InputState::get().getMilliseconds() + kFullTagMs;
+        startChecking();
     }
 
     void NewMainPanel::hidePanel() {
@@ -343,7 +380,12 @@ namespace zlpanel::sound {
         if (listening_.isActive() && isListeningForbidden()) {
             endListening();
         }
-        if (held_keys_.empty() && !gestures_.isActive() && !listening_.isActive()) {
+        const auto is_saying_full = input.getMilliseconds() < full_until_;
+        if (full_until_ > 0.0 && !is_saying_full) {
+            full_until_ = 0.0;
+            showState();
+        }
+        if (held_keys_.empty() && !gestures_.isActive() && !listening_.isActive() && !is_saying_full) {
             stopTimer();
         }
     }
@@ -360,14 +402,20 @@ namespace zlpanel::sound {
             return false;
         }
         const auto is_same = [&key](const juce::KeyPress& other) { return other.getKeyCode() == key.getKeyCode(); };
+        auto is_repeat = false;
         if (const auto held = std::ranges::find_if(held_keys_, is_same); held != held_keys_.end()) {
-            if (!command->repeats() && InputState::get().isKeyDown(*held)) {
+            is_repeat = InputState::get().isKeyDown(*held);
+            if (!command->repeats() && is_repeat) {
                 return true;
             }
             held_keys_.erase(held);
         }
         if (!run(*command)) {
-            return false;
+            // a held key that ran out of steps must not go on with those of the host
+            if (is_repeat) {
+                held_keys_.push_back(key);
+            }
+            return is_repeat;
         }
         held_keys_.push_back(key);
         if (command->kind == KeyCommand::Kind::kHear && !gestures_.isActive() && listening_.isActive()) {
@@ -398,17 +446,16 @@ namespace zlpanel::sound {
         if (command.needsBand() && !band) {
             return false;
         }
+        const auto before = band ? edit_.read(*band) : BandValues{};
         switch (command.kind) {
         case Kind::kOriginal:
             toggleOriginal();
             return true;
         case Kind::kAddBand:
-            addBand();
-            return true;
+            return addBand();
         case Kind::kUndo:
         case Kind::kRedo:
-            undo(command.kind == Kind::kRedo);
-            return true;
+            return undo(command.kind == Kind::kRedo);
         case Kind::kClose:
             if (panel_.isOpen()) {
                 panel_.close();
@@ -423,17 +470,18 @@ namespace zlpanel::sound {
             removeBand(*band);
             return true;
         case Kind::kHear:
-            if (!listening_.isActive() && !gestures_.isActive()) {
-                hearBand(*band);
+            if (!listening_.isActive() && !gestures_.isActive() && !hearBand(*band)) {
+                return false;
             }
-            break;
+            showState();
+            return true;
         case Kind::kOnOff:
             gestures_.cancel();
-            edit_.setOn(*band, !edit_.read(*band).on);
+            edit_.setOn(*band, !before.on);
             break;
         case Kind::kDynamic:
             gestures_.cancel();
-            edit_.setDynamic(*band, !edit_.read(*band).dynamic);
+            edit_.setDynamic(*band, !before.dynamic);
             break;
         case Kind::kShape:
             gestures_.cancel();
@@ -442,7 +490,7 @@ namespace zlpanel::sound {
         }
         panel_.refresh();
         showState();
-        return true;
+        return !(edit_.read(*band) == before);
     }
 
     // buttons
@@ -459,11 +507,43 @@ namespace zlpanel::sound {
         showState();
     }
 
-    void NewMainPanel::addBand() {
+    bool NewMainPanel::addBand() {
         const auto& scale = view_.getScale();
-        gestures_.addBand(kNewBandFreq, {scale.freqToX(kNewBandFreq),
-                                         kNewBandY * scale.getHeight() / SoundScale::kDesignHeight});
+        const auto x = findFreePlace(scale.freqToX(kNewBandFreq));
+        const auto added = gestures_.addBand(scale.xToFreq(x), {
+            x, kNewBandY * scale.getHeight() / SoundScale::kDesignHeight
+        });
         showState();
+        return added;
+    }
+
+    float NewMainPanel::findFreePlace(const float wanted) const {
+        const auto& scale = view_.getScale();
+        std::vector<float> dots;
+        for (size_t band = 0; band < zlp::kBandNum; ++band) {
+            if (const auto values = edit_.read(band); values.exists) {
+                dots.push_back(scale.freqToX(values.freq));
+            }
+        }
+        const auto get_room = [&dots](const float x) {
+            auto room = 1e9f;
+            for (const auto dot : dots) {
+                room = std::min(room, std::abs(dot - x));
+            }
+            return room;
+        };
+        const auto margin = look::kDotReach * scale.getUnit(), step = 2.f * scale.getUnit();
+        // so far that each can be clicked; if there is no such place, so far that they only touch
+        for (const auto distance : {2.f * look::kDotReach, look::kDotSelectedRadius + look::kDotRadius}) {
+            for (auto way = 0.f; way < scale.getWidth(); way += step) {
+                for (const auto x : {wanted + way, wanted - way}) {
+                    if (x >= margin && x <= scale.getWidth() - margin && get_room(x) >= distance * scale.getUnit()) {
+                        return x;
+                    }
+                }
+            }
+        }
+        return wanted;
     }
 
     void NewMainPanel::removeBand(const size_t band) {
@@ -481,17 +561,20 @@ namespace zlpanel::sound {
         showState();
     }
 
-    void NewMainPanel::undo(const bool redo) {
+    bool NewMainPanel::undo(const bool redo) {
         panel_.finishTyping();
+        const auto was_busy = gestures_.getMode() == SoundGestures::Mode::kDragging || listening_.isActive();
         // a drag that goes on ends here, and it is the first thing to be taken back
         gestures_.cancel();
         endListening();
-        if (const auto band = redo ? edit_.redo() : edit_.undo()) {
+        const auto band = redo ? edit_.redo() : edit_.undo();
+        if (band) {
             panel_.refresh();
             if (!panel_.isOpen()) {
                 gestures_.select(static_cast<int>(*band));
             }
         }
         showState();
+        return band.has_value() || was_busy;
     }
 }

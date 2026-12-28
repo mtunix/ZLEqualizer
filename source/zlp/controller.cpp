@@ -247,11 +247,16 @@ namespace zlp {
 
         solo_filter_.prepare(sample_rate, 2, max_num_samples);
         solo_gain_.prepare(sample_rate, max_num_samples, 0.5);
-        updateSoloFilter<true>(c_solo_.side ? side_filter_paras_[c_solo_.idx] : filter_paras_[c_solo_.idx]);
+        solo_mix_.prepare(sample_rate, kListenFadeSeconds);
+        solo_change_.prepare(sample_rate, kListenFadeSeconds * .5);
 
         listen_filter_.prepare(sample_rate, 2, max_num_samples);
-        listen_mix_.prepare(sample_rate, 0.02);
-        listen_mix_.setCurrentAndTarget(0.0);
+        listen_mix_.prepare(sample_rate, kListenFadeSeconds);
+        endListeningAtOnce();
+
+        bypass_mix_.prepare(sample_rate, kBypassFadeSeconds);
+        is_first_block_ = true;
+        bypass_hold_samples_ = 0;
 
         loudness_matcher_.prepare(sample_rate, 2);
         sgc_gain_.prepare(sample_rate, max_num_samples, 0.5);
@@ -389,18 +394,15 @@ namespace zlp {
         }
         const auto solo_status_updated = to_update_solo_.check();
         if (solo_status_updated) {
-            c_solo_.select(solo_whole_idx_.load(std::memory_order::relaxed));
-            if (c_solo_.on) {
-                solo_filter_.reset();
-                updateSoloFilter<true>(c_solo_.side ? side_filter_paras_[c_solo_.idx] : filter_paras_[c_solo_.idx]);
-            }
+            c_requested_solo_.select(solo_whole_idx_.load(std::memory_order::relaxed));
+            c_solo_gain_db_ = 0.0;
         }
-        const auto solo_gain_reset_requested = to_reset_solo_gain_.check();
-        if (solo_status_updated || (solo_gain_reset_requested && !c_solo_.on)) {
-            solo_gain_.reset();
+        const auto solo_gain_updated = to_update_solo_gain_.check();
+        if (solo_gain_updated) {
+            c_solo_gain_db_ = solo_gain_db_.load(std::memory_order::relaxed);
         }
-        if (to_update_solo_gain_.check()) {
-            solo_gain_.setGainDecibels(solo_gain_db_.load(std::memory_order::relaxed));
+        if ((solo_status_updated || solo_gain_updated) && c_solo_.on && c_requested_solo_ == c_solo_) {
+            solo_gain_.setGainDecibels(c_solo_gain_db_);
         }
         if (to_update_listen_.check()) {
             c_listen_on_ = listen_on_.load(std::memory_order::relaxed);
@@ -766,42 +768,50 @@ namespace zlp {
             return;
         }
         prepareBuffer();
+        constexpr auto target = bypass ? 1.0 : 0.0;
+        if (is_first_block_) {
+            is_first_block_ = false;
+            bypass_mix_.setCurrentAndTarget(target);
+        } else if (std::not_equal_to<double>{}(bypass_mix_.getTarget(), target)) {
+            bypass_mix_.setTarget(target);
+        }
+        if (bypass_mix_.isSmoothing()) {
+            // the sound with EQ is needed until it has faded out
+            processBlock<false, true>(main_pointers, side_pointers, num_samples);
+            bypass_hold_samples_ = bypass && c_active_fir_ != nullptr
+                ? 2 * static_cast<size_t>(c_active_fir_->fir.getLatency()) : 0;
+        } else {
+            processBlock<bypass, false>(main_pointers, side_pointers, num_samples);
+        }
+    }
+
+    template <bool bypass, bool is_fading>
+    void Controller::processBlock(std::array<double*, 2> main_pointers, std::array<double*, 2> side_pointers,
+                                  const size_t num_samples) {
         if (c_delay_on_) {
             delay_.process(main_pointers, num_samples);
         }
+        if (c_active_fir_ == nullptr) {
+            bypass_hold_samples_ = 0;
+        }
         // copy pre buffer for FFT processing
-        if (bypass || c_editor_on_ || c_match_bypass_on_) {
+        if (bypass || is_fading || c_editor_on_ || c_match_bypass_on_) {
             zldsp::vector::copy(pre_main_buffer_.channels[0], main_pointers[0], num_samples);
             zldsp::vector::copy(pre_main_buffer_.channels[1], main_pointers[1], num_samples);
         }
-        // keep the untouched input for listening to a spot; a FIR needs its past, so that it can be heard at once
-        const bool is_listening = prepareListen(!bypass && c_listen_on_);
-        if (is_listening || c_active_fir_ != nullptr) {
+        // a bypass covers what is listened to, and a render must never contain it
+        bool is_listening = false;
+        if (bypass || p_ref_.isNonRealtime()) {
+            endListeningAtOnce();
+        } else {
+            prepareSolo();
+            is_listening = prepareListen(c_listen_on_);
+        }
+        // keep the untouched input to listen to a part of it and for the bypass; a FIR needs its past, so that it can
+        // be heard at once
+        if (is_listening || is_fading || c_solo_.on || c_active_fir_ != nullptr) {
             zldsp::vector::copy(listen_buffer_.channels[0], main_pointers[0], num_samples);
             zldsp::vector::copy(listen_buffer_.channels[1], main_pointers[1], num_samples);
-        }
-        // ignore unavailable solo requests until the editor clears them
-        const auto solo_on = c_solo_.on && c_filter_status_[c_solo_.idx] != kOff
-            && (!c_solo_.side || c_dynamic_on_[c_solo_.idx]);
-        // process main solo here and capture side solo after the side filter
-        auto& solo = solo_buffer_.channels;
-        if (solo_on && !c_solo_.side) {
-            const auto mode = c_lrms_[c_solo_.idx];
-            if (mode != kRight) {
-                zldsp::vector::copy(solo[0], main_pointers[0], num_samples);
-            }
-            if (mode != kLeft) {
-                zldsp::vector::copy(solo[1], main_pointers[1], num_samples);
-            }
-            if (mode == kMid || mode == kSide) {
-                zldsp::splitter::InplaceMSSplitter<double>::split(solo[0], solo[1], num_samples);
-            }
-            if (mode == kStereo) {
-                solo_filter_.process(solo, num_samples);
-            } else {
-                const size_t chan = mode == kLeft || mode == kMid ? 0 : 1;
-                solo_filter_.process({&solo[chan], 1}, num_samples);
-            }
         }
         if (c_loudness_matcher_on_) {
             loudness_matcher_.processPre(main_pointers, num_samples);
@@ -888,34 +898,22 @@ namespace zlp {
             }
         }
 
-        if (solo_on) {
-            const auto mode = c_solo_.side ? c_side_lrms_[c_solo_.idx] : c_lrms_[c_solo_.idx];
-            if (c_solo_.side && c_main_mono_ && !c_side_mono_) {
-                if (mode == kStereo) {
-                    processOutputMS<kMid>(solo[0], solo[1], num_samples, 0.5);
-                } else {
-                    // solo the selected channel directly to keep Right and Side audible in mono
-                    const size_t selected = mode == kLeft || mode == kMid ? 0 : 1;
-                    zldsp::vector::copy(solo[1 - selected], solo[selected], num_samples);
-                }
-            } else if (mode != kStereo) {
-                const size_t unused = mode == kLeft || mode == kMid ? 1 : 0;
-                std::memset(solo[unused], 0, num_samples * sizeof(double));
-                if (mode == kMid || mode == kSide) {
-                    zldsp::splitter::InplaceMSSplitter<double>::combine(solo[0], solo[1], num_samples);
-                }
-            }
-            if constexpr (!bypass) {
-                solo_gain_.process(solo, num_samples);
-                zldsp::vector::copy(main_pointers[0], solo[0], num_samples);
-                zldsp::vector::copy(main_pointers[1], solo[1], num_samples);
-            }
-        }
-
         if (c_active_fir_ != nullptr) {
-            processCorrections(c_active_fir_->fir, main_pointers, num_samples,
-                               bypass || c_match_bypass_on_ || solo_on);
+            if constexpr (is_fading) {
+                // so that there is no step inside of the FIR, which would be heard later
+                auto mix = bypass_mix_;
+                processMix(mix, main_pointers, pre_main_buffer_.channels, num_samples);
+            }
+            processCorrections(c_active_fir_->fir, main_pointers, num_samples, bypass || c_match_bypass_on_);
             c_active_fir_->dry_delay.process(listen_buffer_.channels, num_samples);
+        }
+        if (is_fading || bypass_hold_samples_ > 0) {
+            // listening works in the buffer, and the bypass needs the sound without it
+            zldsp::vector::copy(pre_main_buffer_.channels[0], listen_buffer_.channels[0], num_samples);
+            zldsp::vector::copy(pre_main_buffer_.channels[1], listen_buffer_.channels[1], num_samples);
+        }
+        if (c_solo_.on) {
+            processSolo(main_pointers, num_samples);
         }
         if (is_listening) {
             processListen(main_pointers, num_samples);
@@ -955,6 +953,12 @@ namespace zlp {
                 break;
             }
             }
+        }
+        if constexpr (is_fading) {
+            processMix(bypass_mix_, main_pointers, pre_main_buffer_.channels, num_samples);
+        } else if (bypass_hold_samples_ > 0) {
+            processMix(bypass_mix_, main_pointers, pre_main_buffer_.channels, num_samples);
+            bypass_hold_samples_ -= std::min(bypass_hold_samples_, num_samples);
         }
     }
 
@@ -1257,6 +1261,105 @@ namespace zlp {
         }
     }
 
+    bool Controller::isSoloAvailable(const SoloState& solo) const {
+        return solo.on && c_filter_status_[solo.idx] != kOff && (!solo.side || c_dynamic_on_[solo.idx]);
+    }
+
+    void Controller::prepareSolo() {
+        if (c_solo_.on && c_solo_.side && !isSoloAvailable(c_solo_)) {
+            // the side filter has stopped, so there is nothing to fade out
+            c_solo_.on = false;
+            solo_mix_.setCurrentAndTarget(0.0);
+        }
+        const auto is_wanted = isSoloAvailable(c_requested_solo_);
+        const auto is_silent = solo_mix_.getCurrent() <= 0.0 && !solo_mix_.isSmoothing();
+        if (c_solo_.on && is_silent && !is_wanted) {
+            c_solo_.on = false;
+        }
+        if (is_wanted && c_requested_solo_ != c_solo_) {
+            if (!c_solo_.on || is_silent || solo_change_.getCurrent() <= 0.0) {
+                startSolo(c_requested_solo_);
+            } else {
+                solo_change_.setTarget(0.0);
+            }
+        } else if (c_solo_.on) {
+            solo_change_.setTarget(1.0);
+        }
+        solo_mix_.setTarget(is_wanted && solo_wait_samples_ == 0 ? 1.0 : 0.0);
+    }
+
+    void Controller::startSolo(const SoloState& solo) {
+        // nothing of the last one is heard any more, so the filter starts from silence
+        solo_change_.setCurrentAndTarget(c_solo_.on ? 0.0 : 1.0);
+        solo_change_.setTarget(1.0);
+        c_solo_ = solo;
+        solo_wait_samples_ = 0;
+        if (solo.side && c_active_fir_ != nullptr) {
+            c_active_fir_->side_solo_delay.reset();
+            solo_wait_samples_ = static_cast<size_t>(c_active_fir_->fir.getLatency());
+        }
+        solo_filter_.reset();
+        updateSoloFilter<true>(solo.side ? side_filter_paras_[solo.idx] : filter_paras_[solo.idx]);
+        solo_gain_.reset();
+        solo_gain_.setGainDecibels(c_solo_gain_db_);
+    }
+
+    void Controller::processSolo(const std::span<double*> main_pointers, const size_t num_samples) {
+        auto& solo = solo_buffer_.channels;
+        const auto mode = c_solo_.side ? c_side_lrms_[c_solo_.idx] : c_lrms_[c_solo_.idx];
+        if (c_solo_.side) {
+            // the sound of the side filter is already here
+            if (c_active_fir_ != nullptr) {
+                c_active_fir_->side_solo_delay.process(solo, num_samples);
+            }
+            solo_wait_samples_ -= std::min(solo_wait_samples_, num_samples);
+        } else {
+            const auto& dry = listen_buffer_.channels;
+            zldsp::vector::copy(solo[0], dry[0], num_samples);
+            zldsp::vector::copy(solo[1], dry[1], num_samples);
+            if (mode == kMid || mode == kSide) {
+                zldsp::splitter::InplaceMSSplitter<double>::split(solo[0], solo[1], num_samples);
+            }
+            if (mode == kStereo) {
+                solo_filter_.process(solo, num_samples);
+            } else {
+                const size_t chan = mode == kLeft || mode == kMid ? 0 : 1;
+                solo_filter_.process({&solo[chan], 1}, num_samples);
+            }
+        }
+        if (c_solo_.side && c_main_mono_ && !c_side_mono_) {
+            if (mode == kStereo) {
+                processOutputMS<kMid>(solo[0], solo[1], num_samples, 0.5);
+            } else {
+                // solo the selected channel directly to keep Right and Side audible in mono
+                const size_t selected = mode == kLeft || mode == kMid ? 0 : 1;
+                zldsp::vector::copy(solo[1 - selected], solo[selected], num_samples);
+            }
+        } else if (mode != kStereo) {
+            const size_t unused = mode == kLeft || mode == kMid ? 1 : 0;
+            std::memset(solo[unused], 0, num_samples * sizeof(double));
+            if (mode == kMid || mode == kSide) {
+                zldsp::splitter::InplaceMSSplitter<double>::combine(solo[0], solo[1], num_samples);
+            }
+        }
+        solo_gain_.process(solo, num_samples);
+        if (solo_change_.isSmoothing() || solo_change_.getCurrent() < 1.0) {
+            for (size_t i = 0; i < num_samples; ++i) {
+                const auto gain = solo_change_.getNext();
+                solo[0][i] *= gain;
+                solo[1][i] *= gain;
+            }
+        }
+        processMix(solo_mix_, main_pointers, solo, num_samples);
+    }
+
+    void Controller::endListeningAtOnce() {
+        c_solo_.on = false;
+        solo_mix_.setCurrentAndTarget(0.0);
+        solo_wait_samples_ = 0;
+        listen_mix_.setCurrentAndTarget(0.0);
+    }
+
     /**
      * @return whether any of the spot is in the output of this block
      */
@@ -1276,20 +1379,25 @@ namespace zlp {
     void Controller::processListen(const std::span<double*> main_pointers, const size_t num_samples) {
         auto& spot = listen_buffer_.channels;
         listen_filter_.process(spot, num_samples);
+        processMix(listen_mix_, main_pointers, spot, num_samples);
+    }
+
+    void Controller::processMix(Mix& mix, const std::span<double*> main_pointers,
+                                const std::span<double* const> other_pointers, const size_t num_samples) {
         size_t i = 0;
-        for (; i < num_samples && listen_mix_.isSmoothing(); ++i) {
-            const auto mix = listen_mix_.getNext();
-            if (!listen_mix_.isSmoothing()) {
+        for (; i < num_samples && mix.isSmoothing(); ++i) {
+            const auto portion = mix.getNext();
+            if (!mix.isSmoothing()) {
                 break;
             }
             for (size_t chan = 0; chan < 2; ++chan) {
-                main_pointers[chan][i] += mix * (spot[chan][i] - main_pointers[chan][i]);
+                main_pointers[chan][i] += portion * (other_pointers[chan][i] - main_pointers[chan][i]);
             }
         }
         // after the fade there is only the one or only the other
-        if (listen_mix_.getCurrent() > 0.5) {
+        if (mix.getCurrent() > 0.5 && !mix.isSmoothing()) {
             for (size_t chan = 0; chan < 2; ++chan) {
-                zldsp::vector::copy(main_pointers[chan] + i, spot[chan] + i, num_samples - i);
+                zldsp::vector::copy(main_pointers[chan] + i, other_pointers[chan] + i, num_samples - i);
             }
         }
     }

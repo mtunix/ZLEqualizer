@@ -215,6 +215,8 @@ namespace zlpanel::sound {
      * parameter it touches. Between beginDrag and endDrag, everything together is one step, and a slider that moves many times is
      * still one gesture.
      *
+     * A band that does not exist cannot be changed: the host may have taken it away while the user was at it.
+     *
      * A value outside of the panel's range stays as it is until the user changes that very value, and then it never
      * jumps: it can come nearer to the range but not go further away.
      *
@@ -315,7 +317,13 @@ namespace zlpanel::sound {
         /** change one value; does nothing if it means nothing for this band */
         void set(const size_t band, const Field field, const double value) {
             finishRun();
-            setValue(band, field, value);
+            setValue(band, field, value, getFieldRange(field));
+        }
+
+        /** the same for a number that was typed, which can be further out than the picture */
+        void type(const size_t band, const Field field, const double value) {
+            finishRun();
+            setValue(band, field, value, getTypedRange(field));
         }
 
         /**
@@ -326,6 +334,11 @@ namespace zlpanel::sound {
             if (run_ && (run_->band != band || run_->field != field)) {
                 finishRun();
             }
+            const auto v = read(band);
+            if (!v.exists) {
+                return;
+            }
+            const auto old = v.get(field);
             if (!run_ && !isDragging()) {
                 startDrag();
                 run_ = Run{band, field};
@@ -333,8 +346,7 @@ namespace zlpanel::sound {
             if (run_) {
                 startTimer(kRunMs);
             }
-            const auto old = read(band).get(field);
-            setValue(band, field, isDecibel(field) ? old + amount : old * std::exp2(amount));
+            setValue(band, field, isDecibel(field) ? old + amount : old * std::exp2(amount), getFieldRange(field));
         }
 
         /** end the undo step of the last run now; nothing happens if there is none */
@@ -349,6 +361,9 @@ namespace zlpanel::sound {
         /** let the engine find the threshold again */
         void setThresholdAuto(const size_t band) {
             finishRun();
+            if (!read(band).exists) {
+                return;
+            }
             const EditHistory::ScopedStep step(history_);
             write(band, BandPara::kThresholdMode, 1.0);
         }
@@ -382,9 +397,9 @@ namespace zlpanel::sound {
                 put(BandPara::kGain, clampToRange(Field::kGain, values.gain));
             }
             put(BandPara::kFilterStatus, zlp::kOn);
-            bell_q_[*band].reset();
 
             const EditHistory::ScopedStep step(history_);
+            history_.setMemory(*band, {});
             parameters_.write(*band, target, [&](const BandPara para, const float value) {
                 write01(*band, para, value);
             });
@@ -394,6 +409,9 @@ namespace zlpanel::sound {
         /** the same as band_helper::turnOffBand */
         void remove(const size_t band) {
             finishRun();
+            if (!read(band).exists) {
+                return;
+            }
             const EditHistory::ScopedStep step(history_);
             write(band, BandPara::kFilterStatus, zlp::kOff);
             write(band, BandPara::kPassScaleON, 0.0);
@@ -403,6 +421,9 @@ namespace zlpanel::sound {
         /** a band that is switched off stays in the picture */
         void setOn(const size_t band, const bool on) {
             finishRun();
+            if (!read(band).exists) {
+                return;
+            }
             const EditHistory::ScopedStep step(history_);
             write(band, BandPara::kFilterStatus, on ? zlp::kOn : zlp::kBypass);
         }
@@ -415,15 +436,17 @@ namespace zlpanel::sound {
          */
         void setShape(const size_t band, const Shape shape) {
             finishRun();
-            const auto old = read(band).type;
-            const auto type = shapeToFilterType(shape);
-            if (old == type) {
+            const auto v = read(band);
+            const auto old = v.type, type = shapeToFilterType(shape);
+            if (!v.exists || old == type) {
                 return;
             }
             const EditHistory::ScopedStep step(history_);
+            auto memory = history_.getMemory(band);
             const auto& q = parameters_.get(band, BandPara::kQ);
             if (old == zldsp::filter::kPeak) {
-                bell_q_[band] = q.getValue();
+                memory.bell_q = q.getValue();
+                history_.setMemory(band, memory);
                 write01(band, BandPara::kQ, q.getDefaultValue());
             } else if (type == zldsp::filter::kPeak) {
                 // the engine has no bell with 6 dB per octave
@@ -432,49 +455,70 @@ namespace zlpanel::sound {
                 }
             }
             write(band, BandPara::kFilterType, type);
-            if (type == zldsp::filter::kPeak && bell_q_[band] && isSame(q, q.getValue(), q.getDefaultValue())) {
-                write01(band, BandPara::kQ, *bell_q_[band]);
+            if (type == zldsp::filter::kPeak && memory.bell_q && isSame(q, q.getValue(), q.getDefaultValue())) {
+                write01(band, BandPara::kQ, *memory.bell_q);
             }
         }
 
-        /** "only when too loud"; does nothing for a type without a gain */
+        /**
+         * "only when too loud"; does nothing for a type without a gain
+         *
+         * Switched on again, a band gets back what it had before: threshold, times and the rest. A session does not
+         * keep that.
+         */
         void setDynamic(const size_t band, const bool dynamic) {
             finishRun();
             const auto v = read(band);
-            if (!v.hasGain() || v.dynamic == dynamic) {
+            if (!v.exists || !v.hasGain() || v.dynamic == dynamic) {
                 return;
             }
             const EditHistory::ScopedStep step(history_);
+            auto memory = history_.getMemory(band);
             const auto copy = [&](const BandPara to, const BandPara from) {
                 write01(band, to, parameters_.get(band, from).getValue());
             };
             // the same steps as band_helper::turnOnOffDynamic, but the gain stays what it was
             if (dynamic) {
                 copy(BandPara::kTargetGain, BandPara::kGain);
-                copy(BandPara::kSideLRMode, BandPara::kLRMode);
-                // the engine's own times are too slow for one harsh sound; times that somebody chose stay
+                // what somebody has changed since then stays
                 const auto is_default = [&](const BandPara para) {
                     const auto& p = parameters_.get(band, para);
                     return isSame(p, p.getValue(), p.getDefaultValue());
                 };
-                if (is_default(BandPara::kAttack) && is_default(BandPara::kRelease)) {
-                    write(band, BandPara::kAttack, kDynamicAttack);
-                    write(band, BandPara::kRelease, kDynamicRelease);
+                const auto get_before = [&](const BandPara para) {
+                    return (*memory.dynamic)[static_cast<size_t>(para)];
+                };
+                if (memory.dynamic) {
+                    for (const auto para : kDynamicParas) {
+                        if (is_default(para)) {
+                            write01(band, para, get_before(para));
+                        }
+                    }
+                    write01(band, BandPara::kSideLRMode, get_before(BandPara::kSideLRMode));
+                    write01(band, BandPara::kSideLink, get_before(BandPara::kSideLink));
+                } else {
+                    // the engine's own times are too slow for one harsh sound
+                    if (is_default(BandPara::kAttack) && is_default(BandPara::kRelease)) {
+                        write(band, BandPara::kAttack, kDynamicAttack);
+                        write(band, BandPara::kRelease, kDynamicRelease);
+                    }
+                    copy(BandPara::kSideLRMode, BandPara::kLRMode);
+                    write(band, BandPara::kSideLink, 1.0);
                 }
-                write(band, BandPara::kSideLink, 1.0);
                 write(band, BandPara::kDynamicBypass, 0.0);
                 write(band, BandPara::kDynamicON, 1.0);
-                write(band, BandPara::kGain, 0.0);
+                write01(band, BandPara::kGain, memory.dynamic ? get_before(BandPara::kGain)
+                            : parameters_.get(band, BandPara::kGain).convertTo0to1(0.f));
+                memory.dynamic.reset();
+                history_.setMemory(band, memory);
             } else {
+                memory.dynamic = parameters_.read(band);
+                history_.setMemory(band, memory);
                 copy(BandPara::kGain, BandPara::kTargetGain);
                 write(band, BandPara::kDynamicON, 0.0);
                 write(band, BandPara::kDynamicBypass, 1.0);
                 write(band, BandPara::kSideLink, 0.0);
-                for (const auto para : {BandPara::kThresholdReference, BandPara::kThresholdMode,
-                                        BandPara::kAbsoluteThreshold, BandPara::kRelativeThreshold,
-                                        BandPara::kAutoThresholdOffset, BandPara::kKneeW, BandPara::kAutoKneeScale,
-                                        BandPara::kAttack, BandPara::kRelease, BandPara::kDynamicRMSLength,
-                                        BandPara::kDynamicRMSMix, BandPara::kDynamicSmooth}) {
+                for (const auto para : kDynamicParas) {
                     write01(band, para, parameters_.get(band, para).getDefaultValue());
                 }
             }
@@ -516,7 +560,14 @@ namespace zlpanel::sound {
         /** the parameters whose gesture ends with the drag */
         std::vector<juce::RangedAudioParameter*> held_;
         std::vector<Limits> limits_;
-        std::array<std::optional<float>, zlp::kBandNum> bell_q_{};
+
+        /** what only means something for a dynamic band; it goes back to the defaults when that is switched off */
+        static constexpr std::array kDynamicParas{
+            BandPara::kThresholdReference, BandPara::kThresholdMode, BandPara::kAbsoluteThreshold,
+            BandPara::kRelativeThreshold, BandPara::kAutoThresholdOffset, BandPara::kKneeW, BandPara::kAutoKneeScale,
+            BandPara::kAttack, BandPara::kRelease, BandPara::kDynamicRMSLength, BandPara::kDynamicRMSMix,
+            BandPara::kDynamicSmooth
+        };
 
         static double clampToRange(const Field field, const double value) {
             const auto [low, high] = getFieldRange(field);
@@ -553,14 +604,13 @@ namespace zlpanel::sound {
             history_.begin();
         }
 
-        /** the range of the panel, and further out if the value already is there */
-        FieldRange getLimits(const size_t band, const Field field, const double value) {
+        /** a range, and further out if the value already is there */
+        FieldRange getLimits(const size_t band, const Field field, const double value, FieldRange range) {
             for (const auto& limits : limits_) {
                 if (limits.band == band && limits.field == field) {
                     return limits.range;
                 }
             }
-            auto range = getFieldRange(field);
             range.low = std::min(range.low, value);
             range.high = std::max(range.high, value);
             if (isDragging()) {
@@ -569,12 +619,12 @@ namespace zlpanel::sound {
             return range;
         }
 
-        void setValue(const size_t band, const Field field, const double value) {
+        void setValue(const size_t band, const Field field, const double value, const FieldRange& range) {
             const auto v = read(band);
-            if (!v.has(field) || !std::isfinite(value)) {
+            if (!v.exists || !v.has(field) || !std::isfinite(value)) {
                 return;
             }
-            const auto [low, high] = getLimits(band, field, v.get(field));
+            const auto [low, high] = getLimits(band, field, v.get(field), range);
             const auto target = std::clamp(value, low, high);
             const EditHistory::ScopedStep step(history_);
             write(band, getPara(v, field), field == Field::kWidth ? octavesToQ(target) : target);

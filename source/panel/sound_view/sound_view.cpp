@@ -16,6 +16,7 @@ namespace zlpanel::sound {
         constexpr size_t kGradientStops = 160;
 
         const juce::String kHelp{"Push or pull the sound. Click a colour to adjust it. Hold still to listen."};
+        const juce::String kOriginalHint{"Original is on. Changes are not heard."};
         constexpr std::array kLegend{"Before", "After", "Taken away", "Added"};
 
         void addLine(juce::GlyphArrangement& glyphs, const juce::Font& font, const juce::String& text, const float x,
@@ -37,7 +38,8 @@ namespace zlpanel::sound {
             return false;
         }
         updateHeights();
-        repaint();
+        updateLabels();
+        repaintSound();
         return true;
     }
 
@@ -45,8 +47,18 @@ namespace zlpanel::sound {
         if (state == state_) {
             return;
         }
+        const auto is_only_tag = state.isSameWithoutTag(state_);
         state_ = state;
+        const auto last_tag = tag_box_;
         updateTag();
+        if (is_only_tag) {
+            // the pointer moves often
+            for (const auto& box : {last_tag, tag_box_}) {
+                repaint(box.getSmallestIntegerContainer());
+            }
+            return;
+        }
+        updateLabels();
         repaint();
     }
 
@@ -65,6 +77,12 @@ namespace zlpanel::sound {
         updateHeights();
         updateStillText();
         updateTag();
+        updateLabels();
+        repaintSound();
+    }
+
+    juce::Rectangle<float> SoundView::getHelpBox() const {
+        return state_.original ? hint_box_ : state_.show_help ? help_box_ : juce::Rectangle<float>();
     }
 
     void SoundView::updateHeights() {
@@ -81,6 +99,25 @@ namespace zlpanel::sound {
                                       std::max(scale_.getWidth() - margin, margin)),
                            scale_.clampHandleY(scale_.levelToY(info.level)), info.exists};
         }
+    }
+
+    void SoundView::repaintSound() {
+        // the ring of a selected dot, the head of an arrow, the text of a label
+        const auto margin = (look::kDotSelectedRadius + look::kDotRingWidth) * unit_ + 1.f;
+        auto highest = std::min(*std::ranges::min_element(before_), *std::ranges::min_element(after_));
+        for (size_t band = 0; band < kMaxBands; ++band) {
+            if (dots_[band].exists) {
+                highest = std::min(highest, dots_[band].y);
+            }
+            if (const auto& box = places_.getBox(band); !box.isEmpty()) {
+                highest = std::min(highest, box.getY());
+            }
+        }
+        highest = std::max(highest - margin, scale_.getPlotTop());
+        const auto top = static_cast<int>(std::floor(std::min(highest, highest_)));
+        const auto bottom = static_cast<int>(std::ceil(scale_.getBaseline() + margin));
+        highest_ = highest;
+        repaint(0, top, getWidth(), bottom - top);
     }
 
     // shapes
@@ -339,7 +376,7 @@ namespace zlpanel::sound {
         }
     }
 
-    void SoundView::updateLabel(const size_t band, const float pixels) {
+    void SoundView::updateLabelText(const size_t band) {
         const auto& frame = getFrame();
         const auto& info = frame.bands[band];
         const auto live = info.dynamic && frame.playing ? std::optional<double>(info.live_gain) : std::nullopt;
@@ -350,88 +387,89 @@ namespace zlpanel::sound {
         }
         auto& label = labels_[band];
         if (label.text.first == text.first && label.text.second == text.second
-            && std::abs(label.unit - text_unit_) < 1e-4f && std::abs(label.pixels - pixels) < 1e-4f) {
+            && std::abs(label.unit - text_unit_) < 1e-4f) {
             return;
         }
         label.text = text;
         label.unit = text_unit_;
-        label.pixels = pixels;
-        const auto first = font_->getLine(text.first, look::kFontLabel * text_unit_, SoundFont::Weight::kSemiBold);
-        const auto second = font_->getLine(text.second, look::kFontLabelSecond * text_unit_,
-                                           SoundFont::Weight::kMedium);
-        label.width = first.width;
+        label.pixels = 0.f;
+        label.lines = {font_->getLine(text.first, look::kFontLabel * text_unit_, SoundFont::Weight::kSemiBold),
+                       font_->getLine(text.second, look::kFontLabelSecond * text_unit_, SoundFont::Weight::kMedium)};
+        label.width = std::max(label.lines[0].width, label.lines[1].width);
+    }
 
+    void SoundView::updateLabelImage(const size_t band, const float pixels) {
+        auto& label = labels_[band];
+        if (std::abs(label.pixels - pixels) < 1e-4f) {
+            return;
+        }
+        label.pixels = pixels;
         const auto margin = look::kLabelOutlineWidth * text_unit_;
-        const auto width = std::max(first.width, second.width) + 2.f * margin;
+        const auto width = label.width + 2.f * margin;
         const auto height = 2.f * (look::kLabelLineOffset + look::kFontLabel) * text_unit_;
         label.image = juce::Image(juce::Image::ARGB, static_cast<int>(std::ceil(width * pixels)),
                                   static_cast<int>(std::ceil(height * pixels)), true);
         juce::Graphics g(label.image);
         g.addTransform(juce::AffineTransform::scale(pixels));
         const juce::PathStrokeType outline(look::kLabelOutlineWidth * text_unit_, juce::PathStrokeType::curved);
-        for (const auto& [line, colour, side] : {std::tuple{&first, look::getBandColour(band), -1.f},
-                                                 std::tuple{&second, look::kTextSecondary, 1.f}}) {
+        for (size_t i = 0; i < label.lines.size(); ++i) {
+            const auto& line = label.lines[i];
             const auto transform = juce::AffineTransform::translation(
-                (width - line->width) * .5f, height * .5f + side * look::kLabelLineOffset * text_unit_);
+                (width - line.width) * .5f,
+                height * .5f + (i == 0 ? -1.f : 1.f) * look::kLabelLineOffset * text_unit_);
             g.setColour(look::kLabelOutline);
-            g.strokePath(line->path, outline, transform);
-            g.setColour(colour);
-            line->fill(g, transform);
+            g.strokePath(line.path, outline, transform);
+            g.setColour(i == 0 ? look::getBandColour(band) : look::kTextSecondary);
+            line.fill(g, transform);
         }
     }
 
-    void SoundView::paintLabels(juce::Graphics& g) {
+    void SoundView::updateLabels() {
         const auto& frame = getFrame();
-        if (frame.original) {
-            return;
-        }
-        std::array<size_t, kMaxBands> order{};
+        std::array<LabelWish, kMaxBands> wishes;
         size_t count{0};
         for (size_t band = 0; band < kMaxBands; ++band) {
-            if (frame.bands[band].exists && frame.bands[band].on && static_cast<int>(band) != state_.dragged) {
-                order[count++] = band;
+            const auto& info = frame.bands[band];
+            if (frame.original || !info.exists || !info.on || static_cast<int>(band) == state_.dragged) {
+                continue;
             }
+            updateLabelText(band);
+            const juce::Point dot(dots_[band].x, dots_[band].y);
+            wishes[count++] = {band, dot, labels_[band].width, isUp(info),
+                               zldsp::filter::isGainFilter(info.type) && std::abs(info.gain) < .05f,
+                               static_cast<int>(band) != state_.selected && state_.covered.contains(dot)};
         }
-        std::stable_sort(order.begin(), order.begin() + static_cast<std::ptrdiff_t>(count),
-                         [&frame](const size_t a, const size_t b) {
-                             return frame.bands[a].freq < frame.bands[b].freq;
-                         });
+        std::stable_sort(wishes.begin(), wishes.begin() + static_cast<std::ptrdiff_t>(count),
+                         [](const LabelWish& a, const LabelWish& b) { return a.dot.x < b.dot.x; });
 
+        // the space between two labels is not needed at the edges
+        const auto space = look::kLabelSpace * .5f * text_unit_;
+        places_.unit = unit_;
+        places_.text_unit = text_unit_;
+        places_.area = juce::Rectangle<float>::leftTopRightBottom(
+            look::kLabelMarginLeft * unit_ - space, scale_.getPlotTop() + 2.f * unit_,
+            scale_.getWidth() - look::kLabelMarginRight * unit_ + space, scale_.getBaseline() - 2.f * unit_);
+        places_.written = {legend_box_, getHelpBox()};
+        places_.panel = state_.covered;
+        places_.update(std::span(wishes).first(count));
+    }
+
+    void SoundView::paintLabels(juce::Graphics& g) {
         const auto pixels = std::max(g.getInternalContext().getPhysicalPixelScaleFactor(), .1f);
-        std::array<juce::Point<float>, kMaxBands> placed;
-        const auto& covered = state_.covered;
-        for (size_t i = 0; i < count; ++i) {
-            const auto band = order[i];
-            updateLabel(band, pixels);
-            const auto& label = labels_[band];
-            const auto width = std::max(label.width, look::kLabelMinWidth * text_unit_);
-            const auto direction = isUp(frame.bands[band]) ? -1.f : 1.f;
-            const auto left = width * .5f + look::kLabelMarginLeft * unit_;
-            const auto right = scale_.getWidth() - width * .5f - look::kLabelMarginRight * unit_;
-            auto x = std::clamp(dots_[band].x, left, std::max(right, left));
-            auto y = dots_[band].y + direction * look::kLabelDistance * text_unit_;
-            const auto half = 20.f * text_unit_, side = 6.f * text_unit_;
-            if (static_cast<int>(band) == state_.selected && !covered.isEmpty()
-                && y + half > covered.getY() && y - half < covered.getBottom()
-                && x + width * .5f + side > covered.getX() && x - width * .5f - side < covered.getRight()) {
-                const auto gap = width * .5f + look::kLabelPanelGap * text_unit_;
-                x = state_.covered_left ? covered.getRight() + gap : covered.getX() - gap;
+        for (size_t band = 0; band < kMaxBands; ++band) {
+            const auto& box = places_.getBox(band);
+            if (box.isEmpty()) {
+                continue;
             }
-            for (size_t k = 0; k < i; ++k) {
-                if (std::abs(placed[k].x - x) < look::kLabelNearX * text_unit_
-                    && std::abs(placed[k].y - y) < look::kLabelNearY * text_unit_) {
-                    y = placed[k].y + direction * look::kLabelStep * text_unit_;
-                }
-            }
-            placed[i] = {x, y};
-
+            updateLabelImage(band, pixels);
+            const auto& image = labels_[band].image;
             // on whole pixels, so that the text stays sharp
             const auto snap = [pixels](const float middle, const int size) {
                 return std::round(middle * pixels - static_cast<float>(size) * .5f) / pixels;
             };
             g.setOpacity(1.f);
-            g.drawImageTransformed(label.image, juce::AffineTransform::scale(1.f / pixels).translated(
-                snap(x, label.image.getWidth()), snap(y, label.image.getHeight())));
+            g.drawImageTransformed(image, juce::AffineTransform::scale(1.f / pixels).translated(
+                snap(box.getCentreX(), image.getWidth()), snap(box.getCentreY(), image.getHeight())));
         }
     }
 
@@ -456,26 +494,52 @@ namespace zlpanel::sound {
             addLine(legend_text_, font, kLegend[i], x, top + look::kLegendTextY * unit_);
             x += juce::GlyphArrangement::getStringWidth(font, kLegend[i]) + look::kLegendGap * text_unit_;
         }
+        const auto get_box = [this](const float left, const float width, const float y, const float size) {
+            return juce::Rectangle<float>(width, 1.5f * size * text_unit_).withCentre({left + width * .5f, y});
+        };
+        legend_box_ = get_box(look::kLegendX * unit_, x - (look::kLegendX * unit_ + look::kLegendGap * text_unit_),
+                              top + look::kLegendTextY * unit_, look::kFontTag);
 
         // the help is in the middle, or beside the legend if there is too little room, or not there at all
         help_text_.clear();
+        help_box_ = {};
         const auto large = font_->getFont(look::kFontHelp * text_unit_);
-        const auto width = juce::GlyphArrangement::getStringWidth(large, kHelp);
-        const auto help_x = std::max((scale_.getWidth() - width) * .5f, x);
-        if (help_x + width <= scale_.getWidth()) {
-            addLine(help_text_, large, kHelp, help_x, top + look::kHelpY * unit_);
-        }
+        const auto place = [&](juce::GlyphArrangement& text, juce::Rectangle<float>& box, const juce::String& words,
+                               const bool is_needed) {
+            const auto width = juce::GlyphArrangement::getStringWidth(large, words);
+            auto left = std::max((scale_.getWidth() - width) * .5f, x);
+            auto y = top + look::kHelpY * unit_;
+            if (left + width > scale_.getWidth()) {
+                if (!is_needed) {
+                    return;
+                }
+                left = look::kLegendX * unit_;
+                y = top + look::kLegendTextY * unit_ + (look::kHintY - look::kLegendTextY) * text_unit_;
+            }
+            addLine(text, large, words, left, y);
+            box = get_box(left, width, y, look::kFontHelp);
+        };
+        place(help_text_, help_box_, kHelp, false);
+        // this has to be said in a small window, too, if need be below the legend
+        hint_text_.clear();
+        place(hint_text_, hint_box_, kOriginalHint, true);
     }
 
     void SoundView::paintLegend(juce::Graphics& g) const {
-        g.setColour(look::kTextFreq);
-        still_text_.draw(g);
-
+        const auto clip = g.getClipBounds().toFloat();
+        if (clip.getBottom() > scale_.getBaseline()) {
+            g.setColour(look::kTextFreq);
+            still_text_.draw(g);
+        }
+        if (const auto help = getHelpBox(); clip.intersects(help)) {
+            g.setColour(state_.original ? look::kText : look::kTextSecondary);
+            (state_.original ? hint_text_ : help_text_).draw(g);
+        }
+        if (!clip.intersects(legend_box_)) {
+            return;
+        }
         g.setColour(look::kTextSecondary);
         legend_text_.draw(g);
-        if (state_.show_help) {
-            help_text_.draw(g);
-        }
         const auto y = scale_.getPlotTop() + (look::kLegendY - look::kBarHeight) * unit_;
         const auto width = look::kLegendSwatchWidth * text_unit_, height = look::kLegendSwatchHeight * text_unit_;
         const auto thin = 2.f * text_unit_;
@@ -510,29 +574,45 @@ namespace zlpanel::sound {
 
     void SoundView::updateTag() {
         tag_text_.clear();
-        tag_width_ = 0.f;
+        tag_box_ = {};
         if (state_.tag.isEmpty()) {
             return;
         }
         const auto font = font_->getFont(look::kFontTag * text_unit_);
-        tag_width_ = juce::GlyphArrangement::getStringWidth(font, state_.tag) + 2.f * look::kTagPadding * text_unit_;
+        const auto width = juce::GlyphArrangement::getStringWidth(font, state_.tag)
+            + 2.f * look::kTagPadding * text_unit_;
         addLine(tag_text_, font, state_.tag, look::kTagPadding * text_unit_, look::kTagHeight * .5f * text_unit_);
+
+        const auto margin = look::kButtonCorner * unit_;
+        const auto area = juce::Rectangle<float>::leftTopRightBottom(
+            margin, scale_.getPlotTop() + 6.f * unit_, std::max(scale_.getWidth() - margin, margin + width),
+            scale_.getBaseline());
+        const auto at = [&](const float offset) {
+            return juce::Rectangle<float>(state_.pointer.x + look::kTagOffsetX * text_unit_,
+                                          state_.pointer.y + offset * text_unit_, width,
+                                          look::kTagHeight * text_unit_).constrainedWithin(area);
+        };
+        const auto covers = [this](const juce::Rectangle<float>& box) {
+            return box.intersects(legend_box_) || box.intersects(getHelpBox());
+        };
+        tag_box_ = at(look::kTagOffsetY);
+        if (covers(tag_box_)) {
+            tag_box_ = at(look::kTagOffsetBelow);
+        }
+        if (covers(tag_box_)) {
+            // the pointer is still above the text
+            tag_box_.setY(std::max(legend_box_.getBottom(), getHelpBox().getBottom()) + margin * .5f);
+        }
     }
 
     void SoundView::paintTag(juce::Graphics& g) const {
-        if (state_.tag.isEmpty()) {
+        if (tag_box_.isEmpty()) {
             return;
         }
-        const auto margin = look::kButtonCorner * unit_;
-        const auto x = std::clamp(state_.pointer.x + look::kTagOffsetX * text_unit_, margin,
-                                  std::max(scale_.getWidth() - tag_width_ - margin, margin));
-        const auto height = look::kTagHeight * text_unit_;
-        const auto y = std::clamp(state_.pointer.y + look::kTagOffsetY * text_unit_, scale_.getPlotTop() + 6.f * unit_,
-                                  scale_.getBaseline() - height);
         g.setColour(state_.tag_light ? look::kButtonPressed : look::kButton);
-        g.fillRoundedRectangle(x, y, tag_width_, height, look::kTagCorner * text_unit_);
+        g.fillRoundedRectangle(tag_box_, look::kTagCorner * text_unit_);
         g.setColour(state_.tag_light ? look::kButtonPressedText : look::kText);
-        tag_text_.draw(g, juce::AffineTransform::translation(x, y));
+        tag_text_.draw(g, juce::AffineTransform::translation(tag_box_.getX(), tag_box_.getY()));
     }
 
     bool SoundView::isUp(const FrameBand& band) {

@@ -332,7 +332,6 @@ namespace zlp {
 
         void resetSoloGain() {
             solo_gain_db_.store(0., std::memory_order::relaxed);
-            to_reset_solo_gain_.signal();
             to_update_solo_gain_.signal();
             to_update_.signal();
         }
@@ -536,8 +535,8 @@ namespace zlp {
             std::unique_ptr<zldsp::fft::RFFT<float>> fft{};
             std::unique_ptr<zldsp::filter::CorrectionCalculator<kBandNum, kFilterSize>> calculator{};
             StereoFIRProcessor<double> fir;
-            // the input, as late as the output of the FIR
-            zldsp::delay::IntegerDelay<double> dry_delay{};
+            // the input, as late as the output of the FIR, and the same for a side solo
+            zldsp::delay::IntegerDelay<double> dry_delay{}, side_solo_delay{};
 
             FIREngine(std::unique_ptr<zldsp::filter::CorrectionCalculator<kBandNum, kFilterSize>> calc,
                       const size_t default_fft_order, const size_t start_idx)
@@ -553,13 +552,16 @@ namespace zlp {
 
             void prepareDryDelay(const double sample_rate, const size_t max_num_samples) {
                 const auto latency = fir.getLatency();
-                dry_delay.prepare(sample_rate, max_num_samples, 2, static_cast<double>(latency) / sample_rate);
-                dry_delay.setDelayInSamples(latency);
+                for (auto* delay : {&dry_delay, &side_solo_delay}) {
+                    delay->prepare(sample_rate, max_num_samples, 2, static_cast<double>(latency) / sample_rate);
+                    delay->setDelayInSamples(latency);
+                }
             }
 
             void reset() {
                 fir.reset();
                 dry_delay.reset();
+                side_solo_delay.reset();
             }
         };
 
@@ -645,6 +647,16 @@ namespace zlp {
         std::array<std::atomic<double>, kBandNum> current_gains_{};
         std::array<std::atomic<double>, kBandNum> dynamic_side_loudness_display_{};
 
+        // how much of one sound is in the place of another, from 0 to 1
+        using Mix = zldsp::chore::SmoothedValue<double, zldsp::chore::kFixLin>;
+        static constexpr double kListenFadeSeconds = 0.02;
+        static constexpr double kBypassFadeSeconds = 0.01;
+        // the bypass fades, except in the first block
+        Mix bypass_mix_{0.0};
+        bool is_first_block_{true};
+        // after a fade to bypass, the output of the FIR is of no use until the last sound with EQ has left it
+        size_t bypass_hold_samples_{0};
+
         std::atomic<bool> editor_on_{false};
         bool c_editor_on_{false};
         std::atomic<bool> match_bypass_on_{false};
@@ -670,13 +682,21 @@ namespace zlp {
             bool matches(const size_t band) const {
                 return on && idx == band;
             }
+
+            bool operator==(const SoloState&) const = default;
         };
 
         zldsp::filter::TDF<double, kFilterSize / 2> solo_filter_;
         zlchore::thread::Notifier to_update_solo_{false};
         std::atomic<size_t> solo_whole_idx_{2 * kBandNum};
-        SoloState c_solo_{};
-        zlchore::thread::Notifier to_reset_solo_gain_{false};
+        // what the editor wants to hear, and what is heard: it stays until it has faded out
+        SoloState c_requested_solo_{}, c_solo_{};
+        Mix solo_mix_{0.0};
+        // the solo is silent for a moment when it goes over to another band
+        Mix solo_change_{1.0};
+        // a side solo has to go through the delay of the FIR before it can fade in
+        size_t solo_wait_samples_{0};
+        double c_solo_gain_db_{0.0};
         zlchore::thread::Notifier to_update_solo_gain_{false};
         std::atomic<double> solo_gain_db_{0.};
         zldsp::gain::Gain<double> solo_gain_{};
@@ -687,8 +707,7 @@ namespace zlp {
         bool c_listen_on_{false};
         zldsp::filter::FilterParameters c_listen_paras_{};
         zldsp::filter::SVF<double, kFilterSize / 2> listen_filter_{};
-        // how much of the spot is in the output, from 0 to 1
-        zldsp::chore::SmoothedValue<double, zldsp::chore::kFixLin> listen_mix_{0.0};
+        Mix listen_mix_{0.0};
         StereoBuffer listen_buffer_{};
         // static gain compensation
         zlchore::thread::Notifier to_update_output_{false};
@@ -726,6 +745,11 @@ namespace zlp {
         zldsp::delay::IntegerDelay<double> delay_{};
 
         double getRequestedDelaySeconds() const;
+
+        /** @tparam is_fading the bypass is being switched on or off, and the input is mixed in at the end */
+        template <bool bypass, bool is_fading>
+        void processBlock(std::array<double*, 2> main_pointers, std::array<double*, 2> side_pointers,
+                          size_t num_samples);
 
         void prepareBuffer();
 
@@ -788,9 +812,24 @@ namespace zlp {
         template <bool force>
         void updateSoloFilter(zldsp::filter::FilterParameters paras);
 
+        /** let the solo begin, change or end, as the editor asked */
+        void prepareSolo();
+
+        void startSolo(const SoloState& solo);
+
+        [[nodiscard]] bool isSoloAvailable(const SoloState& solo) const;
+
+        void processSolo(std::span<double*> main_pointers, size_t num_samples);
+
         bool prepareListen(bool listen_on);
 
         void processListen(std::span<double*> main_pointers, size_t num_samples);
+
+        void endListeningAtOnce();
+
+        /** fade from main to other where the mix is changing, and copy other where it is 1 */
+        static void processMix(Mix& mix, std::span<double*> main_pointers, std::span<double* const> other_pointers,
+                               size_t num_samples);
 
         void updateSGC();
 

@@ -28,6 +28,7 @@ namespace zlstate {
                     !loaded_state.hasType(zlstate::schema::legacy::kUISettings)) {
                     return;
                 }
+                saved_ = loaded_state;
 
                 juce::ValueTree migrated_state(zlstate::schema::kUISettings);
                 migrated_state.copyPropertiesAndChildrenFrom(loaded_state, nullptr);
@@ -51,6 +52,10 @@ namespace zlstate {
                 }
             }
         }
+    }
+
+    bool Property::isSaved(const juce::String& id) const {
+        return saved_.getChildWithProperty("id", id).isValid();
     }
 
     bool Property::checkCreateDirectory() const {

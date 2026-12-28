@@ -67,7 +67,8 @@ namespace {
                      {Field::kWidth, .35, "0.35 oct"}, {Field::kWidth, .9, "0.90 oct"},
                      {Field::kWidth, 4.0, "4.00 oct"}, {Field::kWidth, 1.05, "1.05 oct"},
                      {Field::kThreshold, -40.0, "−40 dB"},
-                     {Field::kThreshold, -41.5, "−42 dB"}, {Field::kAttack, 4.0, "4.0 ms"},
+                     {Field::kThreshold, -41.5, "−42 dB"}, {Field::kThreshold, 0.0, "0 dB"},
+                     {Field::kThreshold, -.4, "0 dB"}, {Field::kThreshold, -.5, "−1 dB"}, {Field::kAttack, 4.0, "4.0 ms"},
                      {Field::kAttack, .5, "0.5 ms"}, {Field::kAttack, 9.96, "10.0 ms"},
                      {Field::kAttack, 90.5, "91 ms"}, {Field::kRelease, 90.0, "90 ms"},
                      {Field::kRelease, 1500.0, "1500 ms"}
@@ -155,6 +156,9 @@ namespace {
             expectParsed(Field::kFreq, ".5k", 500.0);
             expectParsed(Field::kFreq, "400 Hz", 400.0);
             expectParsed(Field::kFreq, "440", 440.0);
+            expectParsed(Field::kFreq, "20", 20.0);
+            expectParsed(Field::kFreq, "25 Hz", 25.0);
+            expectParsed(Field::kFreq, "2.5 kHz", 2500.0);
             expectParsed(Field::kGain, "-6", -6.0);
             expectParsed(Field::kGain, "−6", -6.0);
             expectParsed(Field::kGain, "–6", -6.0);
@@ -168,12 +172,31 @@ namespace {
             expectParsed(Field::kAttack, "4.0 ms", 4.0);
             expectParsed(Field::kRelease, "1.2 s", 1200.0);
 
+            beginTest("Thousands");
+            expectParsed(Field::kFreq, "1.000", 1000.0);
+            expectParsed(Field::kFreq, "1,000", 1000.0);
+            expectParsed(Field::kFreq, "1,000 Hz", 1000.0);
+            expectParsed(Field::kFreq, "12.500Hz", 12500.0);
+            expectParsed(Field::kFreq, "1,250.5 Hz", 1250.5);
+            expectParsed(Field::kFreq, "1.250,5", 1250.5);
+            expectParsed(Field::kRelease, "1,000 ms", 1000.0);
+            // here it is a decimal point
+            expectParsed(Field::kFreq, "1.000k", 1000.0);
+            expectParsed(Field::kFreq, "2,125 kHz", 2125.0);
+            expectParsed(Field::kFreq, "100.000", 100.0);
+            expectParsed(Field::kFreq, "62.50", 62.5);
+            expectParsed(Field::kFreq, "2.5", 10.0);
+            expectParsed(Field::kWidth, "1.000", 1.0);
+            expectParsed(Field::kAttack, "4.000", 4.0);
+            expectParsed(Field::kRelease, "0.900 s", 900.0);
+            expectParsed(Field::kGain, "1.000", 1.0);
+
             beginTest("Values out of range become the nearest one in range");
             expectParsed(Field::kGain, "99", 24.0);
             expectParsed(Field::kGain, "-99", -24.0);
-            expectParsed(Field::kFreq, "5", 28.0);
-            expectParsed(Field::kFreq, "-5", 28.0);
-            expectParsed(Field::kFreq, "99k", 19000.0);
+            expectParsed(Field::kFreq, "5", 10.0);
+            expectParsed(Field::kFreq, "-5", 10.0);
+            expectParsed(Field::kFreq, "99k", 20000.0);
             expectParsed(Field::kWidth, "0", .1);
             expectParsed(Field::kThreshold, "-200", -80.0);
             expectParsed(Field::kAttack, "1 s", 200.0);
@@ -188,6 +211,9 @@ namespace {
             }
             expect(!parseField(Field::kFreq, "6 dB").has_value());
             expect(!parseField(Field::kFreq, "2k5").has_value());
+            for (const auto* text : {"1,000,000", "1.2.3", "1,00,000", "0,000.5", "1.000.5"}) {
+                expect(!parseField(Field::kFreq, text).has_value(), text);
+            }
             expect(!parseField(Field::kWidth, "1 Hz").has_value());
             expect(!parseField(Field::kAttack, "4 min").has_value());
             expect(!parseField(Field::kFreq, juce::String::repeatedString("9", 400)).has_value());

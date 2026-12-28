@@ -12,29 +12,13 @@
 #include <chrono>
 #include <functional>
 #include <memory>
-#include <set>
 #include <thread>
 
 #include "band_fixture.hpp"
 
-#include "../source/panel/sound_view/input_state.hpp"
 #include "../source/panel/sound_view/new_main_panel.hpp"
 
 namespace zltest {
-    /** the mouse and the keys as the test holds them, and a clock that stands still in between */
-    class FakeInput final : public zlpanel::sound::InputState {
-    public:
-        juce::ModifierKeys buttons;
-        std::set<int> keys;
-        double milliseconds{1000.0};
-
-        juce::ModifierKeys getMouseButtons() const override { return buttons; }
-
-        bool isKeyDown(const juce::KeyPress& key) const override { return keys.contains(key.getKeyCode()); }
-
-        double getMilliseconds() const override { return milliseconds; }
-    };
-
     /**
      * the real editor in a window, used with the mouse and the keys
      *
@@ -54,10 +38,6 @@ namespace zltest {
         std::unique_ptr<juce::AudioProcessorEditor> editor;
         zlpanel::sound::NewMainPanel* main{nullptr};
         zlpanel::sound::BandParameters parameters{processor.parameters_};
-
-        [[nodiscard]] static bool hasDisplay() {
-            return juce::Desktop::getInstance().getDisplays().getPrimaryDisplay() != nullptr;
-        }
 
         explicit EditorRig(const int width = 1280, const int height = 800) {
             processor.setRateAndBufferSizeDetails(kSampleRate, kBlock);
@@ -286,7 +266,6 @@ namespace zltest {
         static constexpr int kRight = juce::ModifierKeys::rightButtonModifier;
 
     private:
-        zlpanel::sound::InputState::ScopedReplacement replacement_{input};
         const juce::int64 start_time_{juce::Time::currentTimeMillis()};
     };
 }

@@ -245,6 +245,58 @@ namespace {
                 expectWithinAbsoluteError(f.get(BandPara::kGain), 6.0, 1e-3);
             }
 
+            beginTest("The width of a bell does not come back in another band");
+            {
+                const auto width = [&] { return f.edit.read(0).getWidth(); };
+                const auto plain = qToOctaves(.707);
+                // a session, while the band is a shelf
+                f.edit.set(0, Field::kWidth, .35);
+                f.edit.setShape(0, Shape::kLowShelf);
+                juce::MemoryBlock saved;
+                f.processor.getStateInformation(saved);
+                f.processor.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+                f.edit.setShape(0, Shape::kBell);
+                expectWithinAbsoluteError(width(), plain, .001, "a session");
+
+                // the band is taken back, and undo brings an older one into its place
+                f.edit.set(0, Field::kWidth, 2.0);
+                f.edit.setShape(0, Shape::kLowShelf);
+                f.edit.remove(0);
+                f.edit.create({500.0, 3.0, .5});
+                f.edit.setShape(0, Shape::kHighShelf);
+                for (int i = 0; i < 3; ++i) {
+                    f.edit.undo();
+                }
+                expect(f.edit.read(0).getShape() == Shape::kLowShelf);
+                f.edit.setShape(0, Shape::kBell);
+                expectWithinAbsoluteError(width(), 2.0, .001, "its own, not that of the band after it");
+
+                // what else is undone does not matter
+                f.edit.setShape(0, Shape::kLowShelf);
+                f.edit.set(0, Field::kFreq, 700.0);
+                f.edit.undo();
+                f.edit.setShape(0, Shape::kBell);
+                expectWithinAbsoluteError(width(), 2.0, .001, "undo of something else");
+
+                f.edit.remove(0);
+                f.edit.create({1000.0, 6.0, .35});
+            }
+
+            beginTest("A band that is not there cannot be changed");
+            {
+                zltest::BandFixture g;
+                const auto before = g.readAll();
+                g.edit.set(0, Field::kFreq, 200.0);
+                g.edit.change(0, Field::kGain, 1.0);
+                g.edit.setOn(0, true);
+                g.edit.setShape(0, Shape::kHighCut);
+                g.edit.setDynamic(0, true);
+                g.edit.setThresholdAuto(0);
+                g.edit.remove(0);
+                expect(g.readAll() == before);
+                expect(!g.edit.canUndo());
+            }
+
             beginTest("A dynamic band is dynamic again after it was a cut");
             f.edit.setDynamic(0, true);
             f.edit.setShape(0, Shape::kHighCut);
@@ -295,6 +347,60 @@ namespace {
                 f.edit.setDynamic(0, false);
                 expect(!f.edit.read(0).dynamic);
                 expectEquals(f.parameters.get(0, BandPara::kGain).getValue(), stored);
+            }
+
+            beginTest("Off and on again brings everything back");
+            {
+                zltest::BandFixture g;
+                g.edit.create({500.0, 5.0});
+                g.edit.setDynamic(0, true);
+                g.edit.set(0, Field::kThreshold, -23.0);
+                g.edit.set(0, Field::kAttack, 12.0);
+                g.edit.set(0, Field::kRelease, 240.0);
+                g.automate(BandPara::kKneeW, 20.0);
+                g.automate(BandPara::kDynamicRMSMix, 20.0);
+                g.automate(BandPara::kGain, -2.0);
+                g.automate(BandPara::kSideLRMode, zlp::kSide);
+                const auto on = g.readAll();
+                g.edit.setDynamic(0, false);
+                const auto off = g.readAll();
+                g.edit.setDynamic(0, true);
+                expect(g.readAll() == on);
+
+                // with undo and redo in between
+                g.edit.undo();
+                expect(g.readAll() == off);
+                g.edit.undo();
+                expect(g.readAll() == on);
+                g.edit.redo();
+                expect(g.readAll() == off);
+                g.edit.set(0, Field::kGain, 8.0);
+                g.edit.undo();
+                g.edit.setDynamic(0, true);
+                expect(g.readAll() == on);
+
+                // an automatic one stays automatic
+                g.edit.setThresholdAuto(0);
+                g.edit.setDynamic(0, false);
+                g.edit.setDynamic(0, true);
+                expect(g.edit.read(0).threshold_kind == BandValues::Threshold::kAuto);
+                expectWithinAbsoluteError(g.edit.read(0).attack, 12.0, 1e-3);
+
+                // what somebody changed in between counts
+                g.edit.setDynamic(0, false);
+                g.automate(BandPara::kRelease, 700.0);
+                g.edit.set(0, Field::kGain, 3.0);
+                g.edit.setDynamic(0, true);
+                expectWithinAbsoluteError(g.edit.read(0).attack, 12.0, 1e-3);
+                expectWithinAbsoluteError(g.edit.read(0).release, 700.0, .1);
+                expectWithinAbsoluteError(g.edit.read(0).gain, 3.0, 1e-3);
+
+                // another band in its place knows nothing of it
+                g.edit.setDynamic(0, false);
+                g.edit.remove(0);
+                g.edit.create({500.0, 5.0});
+                g.edit.setDynamic(0, true);
+                expectWithinAbsoluteError(g.edit.read(0).attack, 4.0, 1e-3);
             }
 
             beginTest("Times that were chosen before stay");

@@ -36,6 +36,7 @@ namespace {
 
         int heard_band{kNoBand}, hears{0}, hear_ends{0};
         double heard_spot{0.0};
+        int fulls{0};
 
         [[nodiscard]] float line() const { return scale.levelToY(.5f); }
 
@@ -165,6 +166,8 @@ namespace {
             heard_spot = 0.0;
             ++hear_ends;
         }
+
+        void sayFull() override { ++fulls; }
 
         [[nodiscard]] bool isHearing() const { return heard_band != kNoBand || heard_spot > 0.0; }
     };
@@ -581,9 +584,16 @@ namespace {
             zltest::HostLog host(f.processor);
             const auto p = f.at(3000.0, 100.f);
             f.press(p);
+            expect(!f.gestures.isFull());
             f.moveTo(p, p.translated(0.f, -200.f));
+            expect(f.gestures.isFull() && f.fulls > 0, "the reason is shown");
+            f.wait(1000);
+            expect(!f.isHearing(), "it was a pull");
             f.gestures.release(p.translated(0.f, -200.f));
+            expect(!f.gestures.isFull());
+            const auto fulls = f.fulls;
             f.doubleClick(p);
+            expectEquals(f.fulls, fulls + 1);
             expect(!f.gestures.addBand(1000.0, p));
             expect(!f.panel);
             f.press(p);

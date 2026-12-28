@@ -95,6 +95,7 @@ namespace zlpanel::sound {
             top_db_ = memory.top_db;
             heard_ = memory.heard;
         }
+        recent_.reset();
         too_high_ = too_low_ = 0.0;
         since_sound_ = kPlayingSeconds;
         eased_.fill(0.f);
@@ -130,8 +131,6 @@ namespace zlpanel::sound {
         auto changed = first_;
         changed = readSound(seconds) || changed;
         usual_.setHeld(isHeld());
-        changed = usual_.isEasing() || changed;
-        usual_.advance(step);
 
         if (playing_) {
             changed = true;
@@ -141,7 +140,12 @@ namespace zlpanel::sound {
             }
         }
 
-        changed = readBands() || changed;
+        const auto bands_changed = readBands();
+        since_change_ = bands_changed ? 0.0 : std::min(since_change_ + step, kEaseSeconds);
+        changed = bands_changed || changed;
+        updateRange(step);
+        changed = usual_.isEasing() || changed;
+        usual_.advance(step);
         changed = updateLive() || changed;
         changed = updateChange(portion) || changed;
         if (changed) {
@@ -154,6 +158,7 @@ namespace zlpanel::sound {
     // sound
 
     bool SoundModel::readSound(const double seconds) {
+        heard_now_ = 0.0;
         auto& sender = p_ref_.getController().getAnalyzerSender();
         if (!sender.getLock().try_lock()) {
             // the sound is being prepared
@@ -167,6 +172,7 @@ namespace zlpanel::sound {
         if (std::abs(usual_sample_rate_ - sample_rate) > .1) {
             if (usual_sample_rate_ > 0.0) {
                 usual_.reset();
+                recent_.reset();
                 heard_ = too_high_ = too_low_ = 0.0;
                 changed = true;
             }
@@ -226,40 +232,68 @@ namespace zlpanel::sound {
             setTop(highest + (1.f - kPeakLevel) * SoundScale::kRangeDb);
         }
         for (size_t i = 0; i < kColumns; ++i) {
-            levels_[i] = SoundScale::dbToLevel(spectrum[i] + tilt_[i], top_db_);
+            levels_[i] = SoundScale::dbToLevel(spectrum[i] + tilt_[i], top_db_, UsualLevel::kHighest);
         }
         if (heard) {
             // the peak of the samples: noise is spread over so many columns that each of them looks like silence
-            usual_.add(levels_, juce::Decibels::gainToDecibels(peak, -200.f), seconds);
-            if (usual_.hasSound()) {
-                updateRange(seconds);
-            }
+            const auto peak_db = juce::Decibels::gainToDecibels(peak, -200.f);
+            usual_.add(levels_, peak_db, seconds);
+            recent_.add(levels_, peak_db, seconds);
+            heard_now_ = seconds;
         }
     }
 
+    SoundModel::Highest SoundModel::getHighest(const std::array<float, kColumns>& line) const {
+        constexpr auto kLevelPerDb = 1.f / SoundScale::kRangeDb;
+        auto before = 0.f, after = 0.f;
+        for (size_t i = 0; i < kColumns; ++i) {
+            before = std::max(before, line[i]);
+            // a dynamic band may be higher now than when it does all it can
+            after = std::max(after, line[i] + std::max(full_change_[i], change_[i]) * kLevelPerDb);
+        }
+        for (size_t i = 0; i < kNumBands; ++i) {
+            if (bands_[i].info.exists) {
+                after = std::max(after, SoundScale::valueAtFreq(line, handle_freqs_[i])
+                                     + handle_gains_[i] * kLevelPerDb);
+            }
+        }
+        return {before, after};
+    }
+
     void SoundModel::updateRange(const double seconds) {
-        heard_ += seconds;
+        if (!usual_.hasSound()) {
+            return;
+        }
+        const auto was_settling = heard_ < kSettleSeconds;
+        heard_ += heard_now_;
+        auto highest = getHighest(usual_.getTarget());
+        if (recent_.hasSound() && playing_) {
+            const auto recent = getHighest(recent_.getTarget());
+            highest.before = std::max(highest.before, recent.before - kRecentHigher);
+            highest.after = std::max(highest.after, recent.after - kRecentHigher);
+        }
+        // how much the range is too low; negative if there is room
+        const auto excess = std::max(highest.before - kPeakLevel, highest.after - kHighestLevel);
+        const auto is_too_high = highest.before > kPeakTooHigh || highest.after > kHighestTooHigh;
+        // without sound only a change of the bands asks for more room
+        too_high_ = is_too_high ? too_high_ + seconds : 0.0;
+        too_low_ = excess < kTooLow ? too_low_ + heard_now_ : 0.0;
         if (isHeld()) {
             return;
         }
-        const auto& line = usual_.getTarget();
-        const auto peak = *std::max_element(line.begin(), line.end());
-        too_high_ = peak > kPeakTooHigh ? too_high_ + seconds : 0.0;
-        too_low_ = peak < kPeakTooLow ? too_low_ + seconds : 0.0;
-
-        const auto was_settling = heard_ - seconds < kSettleSeconds;
         const auto settles_now = was_settling && heard_ >= kSettleSeconds;
         if (settles_now || (was_settling && too_high_ > 0.0)
             || too_high_ > kTooHighSeconds || too_low_ > kTooLowSeconds) {
             too_high_ = too_low_ = 0.0;
-            setTop(top_db_ + (peak - kPeakLevel) * SoundScale::kRangeDb);
+            setTop(top_db_ + excess * SoundScale::kRangeDb);
         }
     }
 
     void SoundModel::setTop(const float top_db) {
         const auto old = top_db_;
-        top_db_ = std::clamp(top_db, -90.f, 30.f);
+        top_db_ = std::clamp(top_db, -90.f, 60.f);
         usual_.shift((old - top_db_) / SoundScale::kRangeDb);
+        recent_.shift((old - top_db_) / SoundScale::kRangeDb);
     }
 
     // bands
@@ -356,6 +390,14 @@ namespace zlpanel::sound {
             band.live_response_gain = info.gain;
         }
         updateHandles();
+
+        std::array<const float*, kNumBands> curves{};
+        for (size_t i = 0; i < kNumBands; ++i) {
+            if (bands_[i].info.exists && bands_[i].info.on) {
+                curves[i] = bands_[i].full.data();
+            }
+        }
+        addUp(curves, full_change_);
     }
 
     /** a handle sits on the usual sound plus everything the bands do there; its own band counts even if it is off */
@@ -434,45 +476,53 @@ namespace zlpanel::sound {
         return 10.f * std::log10(.5f * (std::pow(10.f, a * .1f) + std::pow(10.f, b * .1f)));
     }
 
-    void SoundModel::publish() {
-        auto& frame = frames_->getWriter();
-
-        // the whole change; left and right are averaged, and so are mid and side
+    /** left and right are averaged, and so are mid and side */
+    void SoundModel::addUp(const std::array<const float*, kNumBands>& curves, std::array<float, kColumns>& change) {
         used_modes_.fill(false);
-        std::array<const float*, kNumBands> pushes{};
         for (size_t i = 0; i < kNumBands; ++i) {
-            const auto& band = bands_[i];
-            if (band.idle) {
+            if (curves[i] == nullptr) {
                 continue;
             }
-            auto& sum = sums_[band.mode];
-            if (!used_modes_[band.mode]) {
-                used_modes_[band.mode] = true;
-                sum.fill(0.f);
+            const auto mode = bands_[i].mode;
+            if (!used_modes_[mode]) {
+                used_modes_[mode] = true;
+                sums_[mode].fill(0.f);
             }
-            zldsp::vector::add(sum.data(), band.shown.data(), kColumns);
-            if (band.mode == zlp::kStereo) {
-                pushes[i] = band.shown.data();
-            } else {
-                for (size_t j = 0; j < kColumns; ++j) {
-                    averaged_[i][j] = average(band.shown[j], 0.f);
-                }
-                pushes[i] = averaged_[i].data();
-            }
+            zldsp::vector::add(sums_[mode].data(), curves[i], kColumns);
         }
-        change_.fill(0.f);
+        change.fill(0.f);
         if (used_modes_[zlp::kStereo]) {
-            change_ = sums_[zlp::kStereo];
+            change = sums_[zlp::kStereo];
         }
         for (const auto first : {static_cast<size_t>(zlp::kLeft), static_cast<size_t>(zlp::kMid)}) {
             if (!used_modes_[first] && !used_modes_[first + 1]) {
                 continue;
             }
             for (size_t j = 0; j < kColumns; ++j) {
-                change_[j] += average(used_modes_[first] ? sums_[first][j] : 0.f,
-                                      used_modes_[first + 1] ? sums_[first + 1][j] : 0.f);
+                change[j] += average(used_modes_[first] ? sums_[first][j] : 0.f,
+                                     used_modes_[first + 1] ? sums_[first + 1][j] : 0.f);
             }
         }
+    }
+
+    void SoundModel::publish() {
+        auto& frame = frames_->getWriter();
+
+        std::array<const float*, kNumBands> shown{}, pushes{};
+        for (size_t i = 0; i < kNumBands; ++i) {
+            const auto& band = bands_[i];
+            if (band.idle) {
+                continue;
+            }
+            shown[i] = pushes[i] = band.shown.data();
+            if (band.mode != zlp::kStereo) {
+                for (size_t j = 0; j < kColumns; ++j) {
+                    averaged_[i][j] = average(band.shown[j], 0.f);
+                }
+                pushes[i] = averaged_[i].data();
+            }
+        }
+        addUp(shown, change_);
         frame.change = change_;
         frame.share.update(frame.change, pushes);
 
@@ -502,6 +552,7 @@ namespace zlpanel::sound {
         }
         frame.top_db = top_db_;
         frame.playing = playing_;
+        frame.easing = since_change_ < kEaseSeconds || usual_.isEasing();
         frame.original = original_;
         frame.has_sound = usual_.hasSound();
         frames_->publish();

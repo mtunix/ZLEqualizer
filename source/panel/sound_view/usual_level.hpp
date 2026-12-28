@@ -31,6 +31,8 @@ namespace zlpanel::sound {
     public:
         /** how fast old sound is forgotten */
         static constexpr double kTimeConstant = 10.0;
+        /** the picture ends at 1, but what is louder has to be known, too, to make room for it */
+        static constexpr float kHighest = 2.f;
         /** the time the line takes to catch up after it was held */
         static constexpr double kEaseSeconds = .5;
         /** frames that are quieter than this do not count */
@@ -44,13 +46,16 @@ namespace zlpanel::sound {
 
         /** what was learned, to keep while the editor is closed */
         struct Memory {
-            /** the average before smoothing, 0..1 */
+            /** the average before smoothing, 0..kHighest */
             std::array<float, kColumns> level{};
             /** how much has been heard, from 0 (nothing) to 1; 0 makes the memory empty */
             double weight{0.0};
         };
 
-        UsualLevel() { reset(); }
+        explicit UsualLevel(const double time_constant = kTimeConstant) :
+            time_constant_(time_constant) {
+            reset();
+        }
 
         /** forget everything and show the flat line at once, e.g., when the sample rate changes */
         void reset() {
@@ -64,7 +69,7 @@ namespace zlpanel::sound {
 
         /**
          * learn from one frame; the line changes at the next advance()
-         * @param level the level 0..1 of the sound before the EQ at every column
+         * @param level the level 0..kHighest of the sound before the EQ at every column
          * @param loudest_db how loud the frame is in dB, before the tilt, to skip silence; e.g. its peak
          * @param seconds the time this frame stands for
          */
@@ -73,10 +78,10 @@ namespace zlpanel::sound {
                 return;
             }
             const auto first = !hasSound();
-            const auto portion = 1.0 - std::exp(-std::min(seconds, kLongestFrame) / kTimeConstant);
+            const auto portion = 1.0 - std::exp(-std::min(seconds, kLongestFrame) / time_constant_);
             for (size_t i = 0; i < kColumns; ++i) {
                 // anything that is not a number counts as nothing
-                const auto x = level[i] > 0.f ? static_cast<double>(std::min(level[i], 1.f)) : 0.0;
+                const auto x = level[i] > 0.f ? static_cast<double>(std::min(level[i], kHighest)) : 0.0;
                 mean_[i] += (x * x * x * x - mean_[i]) * portion;
             }
             weight_ += (1.0 - weight_) * portion;
@@ -120,7 +125,7 @@ namespace zlpanel::sound {
         /** whether the line still moves without new sound, so that more pictures are needed */
         [[nodiscard]] bool isEasing() const { return !held_ && ease_ < 1.0; }
 
-        /** the line to draw, 0..1 at every column */
+        /** the line to draw, 0..kHighest at every column */
         [[nodiscard]] const std::array<float, kColumns>& getLine() const { return line_; }
 
         /** where the line is going: what was learned so far, also while it is held */
@@ -140,7 +145,7 @@ namespace zlpanel::sound {
             for (size_t i = 0; i < kColumns; ++i) {
                 const auto level = getLevel(i);
                 const auto portion = std::min(level * 20.f, 1.f);
-                const auto x = static_cast<double>(std::clamp(level + levels * portion, 0.f, 1.f));
+                const auto x = static_cast<double>(std::clamp(level + levels * portion, 0.f, kHighest));
                 mean_[i] = x * x * x * x * weight_;
             }
             updateTarget();
@@ -170,6 +175,7 @@ namespace zlpanel::sound {
         }
 
     private:
+        double time_constant_;
         /** the 4th powers so far; while weight_ is below 1 they are too small by that factor */
         std::array<double, kColumns> mean_{};
         double weight_{0.0};
@@ -188,19 +194,23 @@ namespace zlpanel::sound {
         }
 
         void updateTarget() {
-            std::array<float, kColumns> level;
+            // the first and the last column go on outside
+            constexpr auto kSide = static_cast<size_t>(kSmooth);
+            std::array<float, kColumns + 2 * kSide> level;
             for (size_t i = 0; i < kColumns; ++i) {
-                level[i] = getLevel(i);
+                level[i + kSide] = getLevel(i);
             }
-            constexpr auto kLast = static_cast<int>(kColumns) - 1;
+            for (size_t i = 0; i < kSide; ++i) {
+                level[i] = level[kSide];
+                level[kColumns + kSide + i] = level[kColumns + kSide - 1];
+            }
             constexpr auto kTotal = static_cast<float>((kSmooth + 1) * (kSmooth + 1));
-            for (int i = 0; i <= kLast; ++i) {
-                auto sum = 0.f;
-                for (int k = -kSmooth; k <= kSmooth; ++k) {
-                    sum += static_cast<float>(kSmooth + 1 - std::abs(k))
-                        * level[static_cast<size_t>(std::clamp(i + k, 0, kLast))];
+            target_.fill(0.f);
+            for (size_t k = 0; k <= 2 * kSide; ++k) {
+                const auto weight = static_cast<float>(std::min(k, 2 * kSide - k) + 1) / kTotal;
+                for (size_t i = 0; i < kColumns; ++i) {
+                    target_[i] += weight * level[i + k];
                 }
-                target_[static_cast<size_t>(i)] = sum / kTotal;
             }
         }
     };

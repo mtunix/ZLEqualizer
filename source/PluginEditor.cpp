@@ -86,7 +86,17 @@ PluginEditor::PluginEditor(PluginProcessor& p) :
 
     last_ui_width_.referTo(state_.getParameterAsValue(zlstate::PWindowW::kID));
     last_ui_height_.referTo(state_.getParameterAsValue(zlstate::PWindowH::kID));
+#if defined(ZL_NEW_INTERFACE) && ZL_NEW_INTERFACE
+    if (!property_.isSaved(zlstate::PWindowW::kID) || !property_.isSaved(zlstate::PWindowH::kID)) {
+        // the defaults of the parameters are too small to read
+        const auto size = zlpanel::sound::getFirstSize();
+        setSize(size.x, size.y);
+    } else {
+        setSize(last_ui_width_.getValue(), last_ui_height_.getValue());
+    }
+#else
     setSize(last_ui_width_.getValue(), last_ui_height_.getValue());
+#endif
 
     startTimer(kVisibilityTimer, 1000);
     updateIsShowing();

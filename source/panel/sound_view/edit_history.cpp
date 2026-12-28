@@ -31,20 +31,38 @@ namespace zlpanel::sound {
         if (!isOpen()) {
             return;
         }
-        auto change = std::ranges::find(open_, band, &BandChange::band);
-        if (change == open_.end()) {
-            open_.push_back({band, {}, parameters_.read(band), {}});
-            change = open_.end() - 1;
-            // the engine may change these as a consequence
-            for (const auto linked : {BandPara::kSideFilterType, BandPara::kSideFreq, BandPara::kSideQ}) {
-                change->touched.set(static_cast<size_t>(linked));
-            }
-        }
+        auto& change = getChange(band);
         const auto i = static_cast<size_t>(para);
-        if (!change->touched[i]) {
-            change->touched.set(i);
-            change->before[i] = parameters_.get(band, para).getValue();
+        if (!change.touched[i]) {
+            change.touched.set(i);
+            change.before[i] = parameters_.get(band, para).getValue();
         }
+    }
+
+    const BandMemory& EditHistory::getMemory(const size_t band) {
+        forgetIfOutdated();
+        return memories_[band];
+    }
+
+    void EditHistory::setMemory(const size_t band, const BandMemory& memory) {
+        jassert(isOpen());
+        if (isOpen()) {
+            getChange(band);
+            memories_[band] = memory;
+        }
+    }
+
+    EditHistory::BandChange& EditHistory::getChange(const size_t band) {
+        const auto found = std::ranges::find(open_, band, &BandChange::band);
+        if (found != open_.end()) {
+            return *found;
+        }
+        auto& change = open_.emplace_back(BandChange{band, {}, parameters_.read(band), {}, memories_[band], {}});
+        // the engine may change these as a consequence
+        for (const auto linked : {BandPara::kSideFilterType, BandPara::kSideFreq, BandPara::kSideQ}) {
+            change.touched.set(static_cast<size_t>(linked));
+        }
+        return change;
     }
 
     void EditHistory::end() {
@@ -56,6 +74,7 @@ namespace zlpanel::sound {
         std::swap(step, open_);
         for (auto& change : step) {
             change.after = parameters_.read(change.band);
+            change.memory_after = memories_[change.band];
             for (size_t i = 0; i < kBandParas; ++i) {
                 if (juce::exactlyEqual(change.before[i], change.after[i])) {
                     change.touched.reset(i);
@@ -95,6 +114,7 @@ namespace zlpanel::sound {
         open_.clear();
         past_.clear();
         future_.clear();
+        memories_ = {};
     }
 
     void EditHistory::forgetIfOutdated() {
@@ -124,6 +144,7 @@ namespace zlpanel::sound {
                 p.setValueNotifyingHost(value);
                 p.endChangeGesture();
             });
+            memories_[change.band] = back ? change.memory_before : change.memory_after;
         }
         const auto band = step.front().band;
         to.push_back(step);

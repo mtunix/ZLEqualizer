@@ -35,9 +35,8 @@ namespace {
         }
 
         void runTest() override {
-            if (!EditorRig::hasDisplay()) {
-                beginTest("The editor");
-                logMessage("no display: not checked");
+            beginTest("The editor");
+            if (!zltest::needsDisplay(*this, "the whole interface")) {
                 return;
             }
             testPull();
@@ -264,6 +263,20 @@ namespace {
             rig.click(rig.centre(rig.button("Delete")));
             expect(!rig.panel().isOpen() && rig.countBands() == 0);
 
+            beginTest("A left-handed mouse");
+            {
+                const auto exchange = [](const int flags) {
+                    return zlpanel::sound::InputState::exchangeLeftAndRight(juce::ModifierKeys(flags)).getRawFlags();
+                };
+                constexpr int left = juce::ModifierKeys::leftButtonModifier;
+                constexpr int right = juce::ModifierKeys::rightButtonModifier;
+                constexpr int middle = juce::ModifierKeys::middleButtonModifier;
+                expectEquals(exchange(left), right);
+                expectEquals(exchange(right | middle), left | middle);
+                expectEquals(exchange(left | right), left | right);
+                expectEquals(exchange(0), 0);
+            }
+
             beginTest("Letters in a number are typed");
             rig.addBand({400.0, -9.0, .35});
             expect(rig.settle());
@@ -272,7 +285,7 @@ namespace {
                 return b.getTitle() == "Type frequency";
             });
             rig.click(rig.centre(*box));
-            if (box->hasKeyboardFocus(true)) {
+            if (zltest::needsKeyboard(*this, box->hasKeyboardFocus(true), "typing letters")) {
                 for (const auto letter : {'5', 'o', 's', 'n', 'b', 'd'}) {
                     rig.key(letter);
                 }
@@ -292,8 +305,6 @@ namespace {
                 expectWithinAbsoluteError(rig.read(0).freq, 400.0, .1);
                 rig.click(rig.centre(rig.button("Redo")));
                 expectWithinAbsoluteError(rig.read(0).freq, 2000.0, .1);
-            } else {
-                logMessage("no keyboard focus: typing was not checked");
             }
         }
 
@@ -348,6 +359,8 @@ namespace {
             struct Way {
                 juce::String name;
                 std::function<void(EditorRig&)> happen;
+                /** it only means something to a window with the keyboard */
+                bool needs_keyboard{false};
             };
             const std::vector<Way> ways{
                 {"the system never says that the button went up", [](EditorRig& r) {
@@ -362,21 +375,14 @@ namespace {
                     r.mouse(r.pointer.translated(-90.f, 60.f), EditorRig::kLeft | EditorRig::kRight);
                 }},
                 {"the window loses the keyboard", [](EditorRig& r) {
-                    // only if it had it
-                    if (juce::Component::getCurrentlyFocusedComponent() == nullptr) {
-                        r.main->endListening();
-                    }
                     r.editor->getPeer()->handleFocusLoss();
-                }},
+                }, true},
                 {"another part of the editor takes the keyboard", [](EditorRig& r) {
                     juce::Component other;
                     other.setWantsKeyboardFocus(true);
                     r.editor->addAndMakeVisible(other);
                     other.grabKeyboardFocus();
-                    if (!other.hasKeyboardFocus(false)) {
-                        r.main->endListening();
-                    }
-                }},
+                }, true},
                 {"the editor is hidden", [](EditorRig& r) { r.editor->setVisible(false); }},
                 {"the editor is taken off the screen", [](EditorRig& r) {
                     r.editor->removeFromDesktop();
@@ -414,6 +420,10 @@ namespace {
                     rig.press(p);
                     rig.wait(500);
                     expect(rig.main->getListening().isActive());
+                    if (way.needs_keyboard && !zltest::needsKeyboard(*this, rig.main->hasKeyboardFocus(true),
+                                                                     "listening ends: " + way.name)) {
+                        continue;
+                    }
                     way.happen(rig);
                     expectFullSound(rig, way.name);
 
@@ -491,6 +501,8 @@ namespace {
                     rig.automate(zlp::PBypass::kID, 1.f);
                     rig.wait(10);
                     rig.automate(zlp::PBypass::kID, 0.f);
+                    // the next picture shows the button as usual again
+                    rig.main->repaintCallBack(0.0);
                 }},
                 {"undo", [&] { rig.key(juce::KeyPress('z', juce::ModifierKeys::commandModifier, 0)); }},
                 {"a modal menu", [&] {
@@ -630,6 +642,75 @@ namespace {
         }
 
         void testKeys() {
+            beginTest("Add band finds a free place, and a click on a dot opens the band that is seen");
+            {
+                EditorRig many;
+                for (size_t i = 0; i < zlp::kBandNum; ++i) {
+                    many.click(many.centre(many.button("Add band")));
+                    expectEquals(many.countBands(), static_cast<int>(i) + 1);
+                    expect(many.panel().isOpen() && many.panel().getBand() == i);
+                    many.key(juce::KeyPress(juce::KeyPress::escapeKey));
+                }
+                expectWithinAbsoluteError(many.read(0).freq, 1000.0, .5);
+                expectWithinAbsoluteError(std::abs(std::log2(many.read(1).freq / 1000.0)), .33, .05);
+                expect(many.settle());
+                for (size_t i = 0; i < zlp::kBandNum; ++i) {
+                    for (size_t k = 0; k < i; ++k) {
+                        expectGreaterThan(std::abs(many.dot(i).x - many.dot(k).x), 43.f);
+                    }
+                }
+                many.click(many.dot(5));
+                expect(many.panel().isOpen() && many.panel().getBand() == 5);
+                many.key(juce::KeyPress(juce::KeyPress::escapeKey));
+
+                const auto says_full = [&many] {
+                    return many.view().getState().tag == "All 24 bands are in use";
+                };
+                const auto empty = many.at(300.0, 200.f);
+                many.press(empty);
+                expect(!says_full());
+                many.drag(empty.translated(0.f, -30.f));
+                expect(says_full(), many.view().getState().tag);
+                many.wait(3000);
+                expect(says_full());
+                many.release(empty.translated(0.f, -30.f));
+                many.wait(3000);
+                expect(!says_full());
+                many.press(empty);
+                many.release(empty);
+                many.press(empty);
+                many.release(empty);
+                expect(says_full());
+                many.wait(1000);
+                expect(says_full());
+                many.wait(2000);
+                expect(!says_full());
+                expectEquals(many.countBands(), 24);
+
+                EditorRig stacked;
+                stacked.addBand({1000.0, 6.0, .5});
+                stacked.addBand({1000.0, 6.0, .5});
+                stacked.addBand({1020.0, 6.0, .5});
+                expect(stacked.settle());
+                stacked.click(stacked.dot(0));
+                expect(stacked.panel().isOpen());
+                expectEquals(static_cast<int>(stacked.panel().getBand()), 2);
+            }
+
+            beginTest("While Original is on, it says that nothing is heard");
+            {
+                EditorRig off;
+                off.addBand({400.0, -9.0, .5});
+                expect(off.settle());
+                off.click(off.dot(0));
+                expect(off.button("Hold to hear").isEnabled() && !off.view().getState().original);
+                off.key('o');
+                expect(!off.button("Hold to hear").isEnabled() && off.view().getState().original);
+                expect(!off.view().getHelpBox().isEmpty());
+                off.key('o');
+                expect(off.button("Hold to hear").isEnabled() && !off.view().getState().original);
+            }
+
             beginTest("Keys, each only once while it is held");
             EditorRig rig;
             expect(rig.settle());
@@ -660,6 +741,32 @@ namespace {
             expectEquals(rig.countBands(), 0);
             expect(!rig.panel().isOpen());
             expect(!rig.key(juce::KeyPress(juce::KeyPress::deleteKey)));
+
+            beginTest("A key that does nothing is the host's");
+            {
+                EditorRig other;
+                expect(other.settle());
+                const juce::KeyPress undo('z', juce::ModifierKeys::commandModifier, 0);
+                const juce::KeyPress redo('y', juce::ModifierKeys::commandModifier, 0);
+                expect(!other.key(undo) && !other.key(redo));
+                expect(other.key('n'));
+                expect(!other.key(redo));
+                expect(other.key(undo) && other.key(redo));
+                expect(!other.key(redo));
+                expect(other.key('4'));
+                expect(!other.key('d'), "a cut has no gain");
+                other.automate(zlp::PBypass::kID, 1.f);
+                expect(!other.key('s'), "nothing is heard alone while Original is on");
+                other.automate(zlp::PBypass::kID, 0.f);
+                expect(other.key('s'));
+                other.key(juce::KeyPress(juce::KeyPress::escapeKey));
+                while (other.countBands() < static_cast<int>(zlp::kBandNum) - 1) {
+                    other.addBand({100.0});
+                }
+                expect(other.key('n'));
+                expect(!other.key('n'));
+                expect(other.panel().isOpen(), "and the panel stays");
+            }
 
             beginTest("Space and other keys are not used");
             for (const auto code : {juce::KeyPress::spaceKey, juce::KeyPress::returnKey, juce::KeyPress::leftKey,
@@ -700,7 +807,7 @@ namespace {
             expectEquals(rig.countBands(), 1);
             expect(!rig.panel().isOpen());
             dots[1]->grabKeyboardFocus();
-            if (dots[1]->hasKeyboardFocus(false)) {
+            if (zltest::needsKeyboard(*this, dots[1]->hasKeyboardFocus(false), "keys on a dot")) {
                 expect(rig.key('o'), "the other keys work there, too");
                 rig.key('o');
                 expect(!rig.key(juce::KeyPress(juce::KeyPress::spaceKey)));
@@ -789,6 +896,33 @@ namespace {
         }
 
         void testSize() {
+            beginTest("The first window is large enough to read, and fits on the display");
+            {
+                using zlpanel::sound::getFirstSize;
+                expect(getFirstSize({1920, 1080}) == juce::Point(1000, 625));
+                expect(getFirstSize({1000, 700}) == juce::Point(896, 560), getFirstSize({1000, 700}).toString());
+                expect(getFirstSize({640, 480}) == juce::Point(600, 360), getFirstSize({640, 480}).toString());
+                expect(getFirstSize({400, 300}) == juce::Point(600, 345));
+                const auto file = zlstate::getUserFolder().getChildFile("ui.xml");
+                file.deleteFile();
+                PluginProcessor processor;
+                const auto get_size = [&processor] {
+                    const std::unique_ptr<juce::AudioProcessorEditor> editor(processor.createEditorAndMakeActive());
+                    const juce::Point size(editor->getWidth(), editor->getHeight());
+                    processor.editorBeingDeleted(editor.get());
+                    return size;
+                };
+                expect(get_size() == getFirstSize());
+                // whatever was saved stays, also if it is small
+                for (const auto& [width, height] : {std::pair{600, 371}, {1280, 800}}) {
+                    const auto text = "<UISettings><PARAM id=\"window_w\" value=\"" + juce::String(width)
+                        + "\"/><PARAM id=\"window_h\" value=\"" + juce::String(height) + "\"/></UISettings>";
+                    expect(file.replaceWithText(text.replace("UISettings", zlstate::schema::kUISettings)));
+                    expect(get_size() == juce::Point(width, height), get_size().toString());
+                }
+                file.deleteFile();
+            }
+
             beginTest("Another size: everything keeps its place, and the size is remembered");
             EditorRig rig;
             rig.addBand({400.0, -9.0, .5});
